@@ -2,7 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import type { State } from '../engine/model.js';
-export type RecordData={state:State;sessions:Record<string,string>;admissions?:Record<string,string>;lastActive:number};
+export type RecordData={state:State;sessions:Record<string,string>;admissions?:Record<string,string>;legacyCode?:string;lastActive:number};
 export interface Store{load():RecordData[];save(record:RecordData):void;remove(room:string):void;close():void;}
 export class MemoryStore implements Store {load():RecordData[]{return [];}save(_r:RecordData){void _r;}remove(_r:string){void _r;}close(){}}
 export class SQLiteStore implements Store{

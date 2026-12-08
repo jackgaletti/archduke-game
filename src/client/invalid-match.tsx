@@ -1,11 +1,14 @@
 import { useLayoutEffect, useRef } from 'react';
-import type { InvalidMatch } from '../shared/protocol';
+import type { InvalidMatch, Movement } from '../shared/protocol';
 import artwork from '../shared/artwork.json';
 
 type Bounds={x:number;y:number;width:number;height:number};
 type Sequence={event:InvalidMatch;face?:HTMLElement;faceAnimations:Animation[];last?:Bounds;fallback?:HTMLElement;flight?:HTMLElement;move?:Animation;moveStart?:number;destination?:Bounds};
 const easing='cubic-bezier(.25,.1,.25,1)';
-const endpoint=(cardId:string)=>document.querySelector<HTMLElement>(`[data-card-id="${cardId}"]`);
+function endpointPainted(cardId:string){
+ const face=document.querySelector<HTMLElement>(`[data-card-id="${cardId}"] > .card-face`);
+ return !!face&&getComputedStyle(face).visibility==='visible';
+}
 function faceNode(value?:number){
  const face=document.createElement('span');face.className='card-face';
  for(const side of ['back','front']){const el=document.createElement('span');el.className=`card-${side}`;const img=document.createElement('img');img.src=artwork[String(side==='front'&&value!==undefined?value:'back') as keyof typeof artwork].url;img.alt='';img.draggable=false;el.append(img);face.append(el);}
@@ -17,7 +20,7 @@ function proxy(layer:HTMLElement,bounds:Bounds,className:string,value?:number){
  node.append(faceNode(value));layer.append(node);return node;
 }
 /** Only invalid attempts live here. It does not touch the shared movement renderer. */
-export function InvalidMatchMotion({events,now,scope,destination}:{events:InvalidMatch[];now:number;scope:string;destination:(event:InvalidMatch)=>Bounds|undefined}){
+export function InvalidMatchMotion({events,traveling,now,paused,scope,destination}:{events:InvalidMatch[];traveling:Movement[];now:number;paused:boolean;scope:string;destination:(event:InvalidMatch)=>Bounds|undefined}){
  const layer=useRef<HTMLDivElement>(null),sequences=useRef(new Map<string,Sequence>()),currentScope=useRef(scope);
  const clear=(s:Sequence)=>{if(s.face)delete s.face.dataset.invalidPhase;s.faceAnimations.forEach(a=>a.cancel());s.fallback?.remove();s.move?.cancel();s.flight?.remove();};
  useLayoutEffect(()=>{
@@ -40,23 +43,26 @@ export function InvalidMatchMotion({events,now,scope,destination}:{events:Invali
    let s=sequences.current.get(e.id);
    if(!s&&now<e.end){s={event:e,faceAnimations:[]};sequences.current.set(e.id,s);}
    if(!s)continue;
-   const attempted=endpoint(e.attempted.cardId),face=attempted?.querySelector<HTMLElement>(':scope > .card-face');
+   if(s.moveStart!==undefined)s.moveStart+=e.flightAt-s.event.flightAt;
+   s.event=e;
+   const attempted=document.querySelector<HTMLElement>(`[data-endpoint="${e.player}:${e.attempted.slot}"][data-card-id="${e.attempted.cardId}"]`),face=attempted?.querySelector<HTMLElement>(':scope > .card-face');
    if(now<e.flightAt){
     const anchor=attempted??document.querySelector<HTMLElement>(`[data-endpoint="${e.player}:${e.attempted.slot}"]`);if(anchor)s.last=anchor.getBoundingClientRect();
     if((face!==s.face||!s.face)&&!s.fallback){
      if(s.face)delete s.face.dataset.invalidPhase;s.faceAnimations.forEach(a=>a.cancel());
      // A subsequent legitimate swap/replacement may move this instance. Keep the
      // accepted presentation alive without revealing the replacement's value.
-     if(!face&&s.last&&layer.current){s.fallback=proxy(layer.current,s.last,'invalid-attempt-ghost',e.attempted.value);animateFace(s,s.fallback.firstElementChild as HTMLElement);s.fallback.style.visibility='visible';}
+     const leaving=traveling.some(m=>(m.cardId===e.attempted.cardId&&m.from===`${e.player}:${e.attempted.slot}`)||(m.returnCardId===e.attempted.cardId&&m.to===`${e.player}:${e.attempted.slot}`));
+     if(!face&&s.last&&layer.current&&(!reduced||!endpointPainted(e.attempted.cardId))&&(s.face||leaving)){s.fallback=proxy(layer.current,s.last,'invalid-attempt-ghost',e.attempted.value);s.fallback.dataset.movingCard=e.attempted.cardId;animateFace(s,s.fallback.firstElementChild as HTMLElement);s.fallback.style.visibility='visible';}
      else if(face)animateFace(s,face);
     }
-    if(s.face){s.face.dataset.invalidPhase=now<e.faceUpAt?'flip-up':now<e.shakeEnd?'shake':'flip-down';for(const a of s.faceAnimations){if(Math.abs(Number(a.currentTime??0)-(now-e.start))>80)a.currentTime=now-e.start;}}
+    if(s.face){s.face.dataset.invalidPhase=now<e.faceUpAt?'flip-up':now<e.shakeEnd?'shake':'flip-down';for(const a of s.faceAnimations){if(paused||Math.abs(Number(a.currentTime??0)-(now-e.start))>80)a.currentTime=now-e.start;if(paused)a.pause();else if(a.playState==='paused')a.play();}}
    }else{
     if(s.face){delete s.face.dataset.invalidPhase;s.faceAnimations.forEach(a=>a.cancel());s.faceAnimations=[];s.face=undefined;}s.fallback?.remove();s.fallback=undefined;
     if(now<e.end&&!s.flight&&layer.current){
      const source=document.querySelector<HTMLElement>('[data-endpoint="draw"]')?.getBoundingClientRect(),target=destination(e);
      if(source?.width&&target){
-      s.destination=target;s.flight=proxy(layer.current,source,'invalid-penalty-flight');s.flight.dataset.motion='penalty';s.flight.dataset.invalidEvent=e.id;
+      s.destination=target;s.flight=proxy(layer.current,source,'invalid-penalty-flight');s.flight.dataset.motion='penalty';s.flight.dataset.invalidEvent=e.id;s.flight.dataset.movingCard=e.penalty.cardId;
       const transform=`translate(${target.x-source.x}px,${target.y-source.y}px) scale(${target.width/source.width},${target.height/source.height})`;
       const frames:Keyframe[]=reduced?[{transform,opacity:0},{transform,opacity:1}]:[{transform:'translate(0px,0px) scale(1,1)'},{transform}];
       s.moveStart=e.flightAt;s.move=s.flight.animate(frames,{duration:e.end-e.flightAt,easing,fill:'both'});s.move.currentTime=now-e.flightAt;s.flight.style.visibility='visible';
@@ -71,12 +77,13 @@ export function InvalidMatchMotion({events,now,scope,destination}:{events:Invali
       s.move=s.flight!.animate([{transform:'translate(0px,0px) scale(1,1)'},{transform:`translate(${target.x-from.x}px,${target.y-from.y}px) scale(${target.width/from.width},${target.height/from.height})`}],{duration:Math.max(1,e.end-now),easing,fill:'both'});s.moveStart=now;s.destination=target;
      }
     }
+    if(s.move){if(paused)s.move.pause();else if(s.move.playState==='paused')s.move.play();}
    }
   }
   // React has already materialized the authoritative slot in this commit. Only
   // now remove its transient proxy, avoiding a blank or doubled landing frame.
   for(const [id,s] of sequences.current)if(now>=s.event.end){clear(s);sequences.current.delete(id);}
- },[events,now,scope,destination]);
+ },[events,traveling,now,paused,scope,destination]);
  useLayoutEffect(()=>{const active=sequences.current;return()=>{active.forEach(clear);active.clear();};},[]);
  return <div ref={layer} className="animation-overlay invalid-match-overlay" aria-hidden="true"/>;
 }

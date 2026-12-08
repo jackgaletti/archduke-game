@@ -1,6 +1,33 @@
 import { test, expect } from '@playwright/test';
 import { mkdirSync, readFileSync } from 'node:fs';
 import { observe,state } from './helpers';
+import { createApp } from '../../src/server/app';
+import { config } from '../../src/server/config';
+import { MemoryStore } from '../../src/server/store';
+import { verifier } from '../../src/server/rooms';
+import { createState,newPlayer } from '../../src/engine/model';
+
+test('a saved legacy invite opens the original room at its new public URL',async({page,browser})=>{
+ const url='http://localhost:3102',old=createState('original-internal-room','ABC012345678','OldInviteTokenWithCase',newPlayer('original-host','Host'));
+ const credential='original-host-session';
+ class SavedRooms extends MemoryStore{override load(){return [{state:old,sessions:{[verifier(credential)]:'original-host'},lastActive:Date.now()}];}}
+ const app=createApp(config({PUBLIC_ORIGIN:url,PORT:'3102',NODE_ENV:'test'}),new SavedRooms());
+ await new Promise<void>(resolve=>app.http.listen(3102,resolve));
+ const host=await browser.newPage();
+ try{
+  await host.context().addCookies([{name:'ad_original-internal-room',value:credential,url,httpOnly:true}]);
+  observe(host);await host.goto(url+'/room/original-internal-room');await expect(host.locator('.room-lobby')).toBeVisible();
+  expect(state(host).you).toBe('original-host');
+  observe(page);await page.goto(url+'/invite/OldInviteTokenWithCase');
+  await expect(page.locator('.invite-entry')).toBeVisible();
+  await expect(page).toHaveURL(/\/room\/[A-HJ-NP-Z2-9]{6}$/);
+  await expect(host).toHaveURL(page.url());
+  await page.getByRole('textbox',{name:'Name',exact:true}).fill('Guest');
+  await page.getByRole('button',{name:'Join',exact:true}).click();await expect(page.locator('.lobby-name')).toHaveText(['Host','Guest']);
+  expect(state(page).room).toBe('original-internal-room');expect(state(page).you).not.toBe(state(page).host);
+  await page.goto(url+'/room/O01ABC');await expect(page.getByRole('heading',{name:'This game is no longer available'})).toBeVisible();
+ }finally{await host.close();await app.close();}
+});
 
 test('name-only creation, branded invite entry, seat reconnect, and landing code/link joining',async({browser,page})=>{
  mkdirSync('artifacts',{recursive:true});observe(page);await page.context().grantPermissions(['clipboard-read','clipboard-write']);
@@ -11,7 +38,7 @@ test('name-only creation, branded invite entry, seat reconnect, and landing code
  await expect(page.locator('.lobby-players li')).toHaveCount(1);const roomURL=page.url();const hostSeat=state(page).you;
  await expect(page.getByRole('button',{name:'Ready',exact:true})).toBeVisible();
  const code=state(page).code;await page.getByRole('button',{name:'Invite',exact:true}).click();
- const link=await page.evaluate(()=>navigator.clipboard.readText());expect(link).toMatch(/\/invite\/[\w-]+$/);
+ const link=await page.evaluate(()=>navigator.clipboard.readText());expect(code).toMatch(/^[A-HJ-NP-Z2-9]{6}$/);expect(link).toBe(new URL('/room/'+code,roomURL).href);expect(roomURL).toBe(link);
  const guestContext=await browser.newContext();const guest=await guestContext.newPage();observe(guest);await guest.goto(link);
  await expect(guest.locator('.home')).toHaveCSS('background-color','rgb(203, 215, 229)');await expect(guest.locator('.invite-entry')).toBeVisible();await expect(guest.locator('.archduke-logo')).toHaveText('Archduke');await expect(guest.locator('.landing-graphic img')).toHaveCount(1);
  await expect(guest.locator('input')).toHaveCount(1);await expect(guest.locator('button')).toHaveCount(1);
@@ -21,10 +48,10 @@ test('name-only creation, branded invite entry, seat reconnect, and landing code
  await expect(guest.locator('.lobby-players li')).toHaveCount(2);const guestSeat=state(guest).you;expect(guestSeat).not.toBe(hostSeat);
  await expect(guest.getByRole('button',{name:'Start',exact:true})).toHaveCount(0);
  await guest.reload();await expect(guest.locator(`.lobby-players [data-player="${guestSeat}"] .lobby-name`)).toHaveText('Friend');await expect(guest.getByRole('dialog')).toHaveCount(0);
- await guest.goto(link);await expect(guest).toHaveURL(roomURL);await expect(guest.locator(`.lobby-players [data-player="${guestSeat}"] .lobby-name`)).toHaveText('Friend');await expect(guest.getByRole('dialog')).toHaveCount(0);await expect(page.locator('.lobby-players li')).toHaveCount(2);
+ await guest.goto(link.toLowerCase());await expect(guest).toHaveURL(roomURL);await expect(guest.locator(`.lobby-players [data-player="${guestSeat}"] .lobby-name`)).toHaveText('Friend');await expect(guest.getByRole('dialog')).toHaveCount(0);await expect(page.locator('.lobby-players li')).toHaveCount(2);
  // Keep all seats connected while independently exercising both landing entry formats.
  const landingContexts=[];
- for(const [i,invitation] of [code,link].entries()){
+ for(const [i,invitation] of [`  ${code.slice(0,3).toLowerCase()}${code.slice(3)}  `,link.toLowerCase()].entries()){
   const context=await browser.newContext();landingContexts.push(context);const landing=await context.newPage();await landing.goto(new URL(roomURL).origin);await landing.getByRole('textbox',{name:'Name',exact:true}).fill(`Landing ${i}`);
   await landing.getByRole('button',{name:'Join',exact:true}).click();await expect(landing.getByRole('textbox',{name:'Name',exact:true})).toHaveValue(`Landing ${i}`);
   await landing.getByLabel('Invitation link or room code').fill(invitation);if(i===0)await landing.getByLabel('Invitation link or room code').press('Enter');else await landing.getByRole('button',{name:'Join',exact:true}).click();await expect(landing).toHaveURL(roomURL);await expect(landing.locator('.lobby-name').filter({hasText:`Landing ${i}`})).toHaveText(`Landing ${i}`);

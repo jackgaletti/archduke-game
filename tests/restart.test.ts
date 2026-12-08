@@ -20,6 +20,7 @@ it('crash/restart preserves held draw, queued peek, action IDs, credentials and 
  try{
   await launch('sqlite');const host=await post('/api/create',{name:'Host'});const room=host.data.room as string;let a=await connect(room,host.cookie);const guest=await post('/api/join',{name:'Guest',invite:a.v.invite});let b=await connect(room,guest.cookie);
   for(const p of [a,b])expect((await p.send({type:'ready',ready:true})).ok).toBe(true);if(a.v.phase==='LOBBY')expect((await a.send({type:'start'})).ok).toBe(true);
+  await expect.poll(()=>a.v.phase==='INITIAL_PEEK'&&Date.now()>=a.v.visualUntil,{timeout:6000}).toBe(true);for(const p of [a,b])expect((await p.send({type:'flipInitial'})).ok).toBe(true);
   await expect.poll(()=>a.v.open&&b.v.open,{timeout:7000}).toBe(true);
   await delay(Math.max(0,b.v.unlockAt-Date.now()+10));const drawId=crypto.randomUUID();const draw={type:'draw',source:'draw',window:b.v.window,turn:b.v.turn};const drawReply=await b.send(draw,drawId);expect(drawReply.ok).toBe(true);const heldValue=b.v.held?.value;const identities=b.v.players.map(p=>p.id);
   await crash();await launch('sqlite');a=await connect(room,host.cookie);b=await connect(room,guest.cookie);await expect.poll(()=>b.v.paused).toBeUndefined();expect(b.v.players.map(p=>p.id)).toEqual(identities);expect(b.v.held?.value).toBe(heldValue);expect(a.v.held?.value).toBeUndefined();expect(await b.send(draw,drawId)).toEqual(drawReply);await delay(Math.max(0,b.v.restartAt-Date.now(),b.v.visualUntil-Date.now())+20);

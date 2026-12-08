@@ -56,6 +56,8 @@ test('per-player penalty queues overlap across players, survive state changes, a
   await f.advance(1080);await expect(page.locator('.invalid-penalty-flight')).toHaveCount(2);await f.advance(500);await expect(page.locator('.invalid-penalty-flight')).toHaveCount(0);await expect(page.locator('.own [data-slot]')).toHaveCount(5);await expect(page.locator('.opponent [data-slot]')).toHaveCount(5);await expect(page.locator('.own [data-slot="1"] .card-face')).toHaveAttribute('data-invalid-phase','flip-up');
   // A refresh midway safely materializes all authoritative cards without replay.
   await guest.reload();await expect(guest.locator('.own [data-slot]')).toHaveCount(5);await expect(guest.locator('.opponent [data-slot]')).toHaveCount(6);await expect(guest.locator('.invalid-penalty-flight')).toHaveCount(0);await expect(guest.locator('[data-invalid-phase]')).toHaveCount(0);
-  await f.advance(b.end-f.now()+50);await expect(page.locator('.own [data-slot]')).toHaveCount(6);await expect(page.locator('.invalid-penalty-flight')).toHaveCount(0);await expect(page.locator('.own .card-front img')).toHaveCount(0);assertCards(f.room.data.state);clean(pages);
+  const resumed=state(page).invalidMatches!.find(event=>event.id===b.id)!;
+  expect(resumed.end-resumed.start).toBe(b.end-b.start);
+  await f.advance(resumed.end-f.now()+50);await expect(page.locator('.own [data-slot]')).toHaveCount(6);await expect(page.locator('.invalid-penalty-flight')).toHaveCount(0);await expect(page.locator('.own .card-front img')).toHaveCount(0);assertCards(f.room.data.state);clean(pages);
  }finally{await f.close();}
 });

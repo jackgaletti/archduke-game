@@ -10,7 +10,7 @@ export class InvalidMatchQueue {
   if(this.scope!==scope){this.scope=scope;this.initialized=false;this.seen.clear();this.running.clear();}
   // Refreshes settle the authoritative hand instead of replaying snapshot history.
   if(!this.initialized){events.forEach(e=>this.seen.add(e.id));this.initialized=true;return;}
-  for(const e of events){if(this.seen.has(e.id))continue;this.seen.add(e.id);if(e.end>now)this.running.set(e.id,e);}
+  for(const e of events){if(this.running.has(e.id)){this.running.set(e.id,e);continue;}if(this.seen.has(e.id))continue;this.seen.add(e.id);if(e.end>now)this.running.set(e.id,e);}
   for(const [id,e] of this.running)if(e.end+1000<now)this.running.delete(id);
  }
  events(){return [...this.running.values()];}

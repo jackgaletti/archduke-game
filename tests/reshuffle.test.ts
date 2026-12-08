@@ -71,6 +71,16 @@ describe('authoritative supply barrier',()=>{
   f.send({type:'match',window:f.s.window,slots:[f.ref('p0',0),f.ref('p0',1)]});expect(f.s.pendingMatch?.slots).toHaveLength(2);expect(f.s.players[0].slots).toHaveLength(4);
   f.resolve(f.ref());expect(f.s.discard.at(-1)).toEqual(original);f.finish();expect(f.s.players[0].slots).toHaveLength(6);expect(f.s.pendingMatch).toBeUndefined();expect(f.s.turn).toBe(1);assertCards(f.s);
  });
+ it('settles two distinct late clicks when the last draw is held and supply resumes',()=>{
+  const f=fixture();f.draw();
+  for(const actor of ['p0','p1']){
+   const reply=f.send({type:'match',window:f.s.window,slots:[f.ref(actor,0)]},actor);
+   expect(reply.code).toBe('QUEUED');
+  }
+  f.resolve(f.ref());f.finish();
+  expect(f.s.invalidMatches!.map(e=>[e.player,e.reason])).toEqual([['p0','late'],['p1','late']]);
+  expect(f.s.players.map(p=>p.slots.length)).toEqual([5,5]);assertCards(f.s);
+ });
  it('retains queued specials and the matching window across a final-card replacement',()=>{
   const f=fixture([[12,3,4,5],[6,8,9,10]]);f.draw();f.resolve(f.ref());const effect=f.s.effects[0],window=f.s.window;
   expect(effect).toMatchObject({actor:'p0',kind:12});expect(f.s.discard.at(-1)!.value).toBe(12);f.finish();expect(f.s.effects).toEqual([effect]);expect(f.s.window).toBe(window);expect(f.s.open).toBe(true);expect(f.s.turn).toBe(1);
@@ -81,16 +91,17 @@ describe('authoritative supply barrier',()=>{
   f.finish();f.send({type:'effect',effect:'give2',recipient:'p0'},'p1');expect(f.s.players[0].slots).toHaveLength(5);expect(f.s.effects).toEqual([]);expect(f.s.turn).toBe(0);
  });
  it('preserves private-peek expiry and existing animation timestamps during the supply barrier',()=>{
-  const f=fixture();f.s.phase='FINAL_MATCH_WINDOW';f.s.caller='p1';f.s.finalEndsAt=f.d.now()+3000;f.s.effects=[{id:'peek',actor:'p1',kind:12,target:f.ref(),value:2,viewUntil:f.d.now()+1700}];
-  f.send({type:'match',window:f.s.window,slots:[f.ref()]});const event=f.s.reshuffling!,deadline=f.s.finalEndsAt!,until=f.s.effects[0].viewUntil!;const moves=structuredClone(f.s.movements);
-  f.at(event.moveAt);expect(f.s.effects).toHaveLength(1);f.finish();expect(until).toBe(11700);expect(f.s.effects).toHaveLength(0);expect(f.s.movements).toEqual(moves);
-  // The existing private face deadline expires normally; only matching eligibility is paused.
-  expect(deadline).toBe(13000);expect(f.s.finalEndsAt).toBe(13000+event.end-event.start);
+  const f=fixture();f.s.phase='FINAL_MATCH_WINDOW';f.s.caller='p1';f.s.effects=[{id:'peek',actor:'p1',kind:12,target:f.ref(),value:2,viewUntil:f.d.now()+1700}];
+  f.send({type:'match',window:f.s.window,slots:[f.ref()]});const event=f.s.reshuffling!,until=f.s.effects[0].viewUntil!;const moves=structuredClone(f.s.movements);
+  f.at(event.moveAt);expect(f.s.effects).toHaveLength(1);f.finish();expect(until).toBe(11700);expect(f.s.effects).toHaveLength(0);expect(f.s.movements.slice(0,moves.length)).toEqual(moves);
+  expect(f.s.history).toHaveLength(0);f.at(f.s.finalEndsAt!);
+  expect(f.s.phase).toBe('ROUND_RESULTS');expect(f.s.history).toHaveLength(1);
  });
- it('preserves the remaining final-match deadline without reopening the window',()=>{
-  const f=fixture();f.s.phase='FINAL_MATCH_WINDOW';f.s.caller='p1';f.s.finalEndsAt=f.d.now()+3000;
-  f.send({type:'match',window:f.s.window,slots:[f.ref()]});const event=f.s.reshuffling!;f.finish();
-  expect(f.s.finalEndsAt).toBe(13000+event.end-event.start);expect(f.s.phase).toBe('FINAL_MATCH_WINDOW');expect(f.s.window).toBe('window');
+ it('scores after a final penalty receives its reshuffled card',()=>{
+  const f=fixture();f.s.phase='FINAL_MATCH_WINDOW';f.s.caller='p1';f.s.finalEndsAt=f.d.now()+700;
+  f.send({type:'match',window:f.s.window,slots:[f.ref()]});expect(f.s.reshuffling).toBeDefined();f.finish();
+  expect(f.s.finalEndsAt).toBe(f.d.now()+700);f.at(f.s.finalEndsAt!-1);expect(f.s.history).toHaveLength(0);f.at(f.d.now()+1);
+  expect(f.s.history).toHaveLength(1);expect(f.s.phase).toBe('ROUND_RESULTS');expect(f.s.window).toBe('window');
  });
  it('reconnect freezes and resumes the same event instead of issuing a new shuffle',()=>{
   const f=fixture();f.draw();f.resolve();f.at(f.s.reshuffling!.moveAt+100);const before=structuredClone(f.s.reshuffling!);
@@ -119,7 +130,7 @@ describe('authoritative supply barrier',()=>{
   const f=fixture([[12],[4,5]],8,12);f.send({type:'match',window:f.s.window,slots:[f.ref()]});expect(f.s.phase).toBe('ROUND_RESULTS');expect(f.s.effects).toEqual([]);expect(f.s.reshuffling).toBeUndefined();
  });
  it('setup always deals from a fresh full deck within the six-player limit',()=>{
-  const f=fixture(Array.from({length:6},()=>[2]));startRound(f.s,f.d,true);expect(f.s.deck).toHaveLength(80);expect(f.s.reshuffling).toBeUndefined();f.at(f.s.initialPeek!.revealAt);f.at(f.s.initialPeek!.finishAt);expect(f.s.deck).toHaveLength(79);
+  const f=fixture(Array.from({length:6},()=>[2]));startRound(f.s,f.d,true);expect(f.s.deck).toHaveLength(80);expect(f.s.reshuffling).toBeUndefined();f.at(f.s.visualUntil);for(const p of f.s.players)f.send({type:'flipInitial'},p.id);f.at(f.s.players[0].initialFlip!.finishAt);expect(f.s.deck).toHaveLength(79);
  });
  it.each([50,11,10,9,2,1,0])('renders min(count,10) layers for %i cards',count=>expect(deckLayers(count)).toBe(Math.min(count,10)));
 });

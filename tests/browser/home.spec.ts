@@ -23,7 +23,7 @@ test('Home leaves once, transfers host, clears the session and returns to entry'
   expect((await page.context().cookies()).some(c=>c.name===`ad_${room}`)).toBe(false);expect(await page.evaluate(()=>sessionStorage.getItem('archduke.pending-admission'))).toBeNull();
   await page.goto(link);await expect(page.getByRole('textbox',{name:'Name',exact:true})).toBeVisible();await expect(page.locator('.room-lobby')).toHaveCount(0);
   await third.getByRole('button',{name:'Home',exact:true}).click();await expect(guest.locator('.lobby-name')).toHaveText(['Bea']);expect(state(guest).host).toBe(state(guest).you);await expect(guest.getByRole('button',{name:'Start Game',exact:true})).toBeDisabled();
-  await guest.getByRole('button',{name:'Home',exact:true}).click();await expect(guest).toHaveURL('http://localhost:3100/');const response=await guest.request.get(`/api/room/${room}`);expect(response.status()).toBe(404);clean(pages);
+  await guest.getByRole('button',{name:'Home',exact:true}).click();await expect(guest).toHaveURL('http://localhost:3100/');const response=await guest.request.get(`/api/room/${room}`);expect(response.status()).toBe(404);clean(pages);await guest.goto(link);await expect(guest.getByRole('heading',{name:'This game is no longer available'})).toBeVisible();
  }finally{await guest.context().close();await third.context().close();}
 });
 

@@ -31,7 +31,7 @@ describe('authoritative invalid attempts with independent presentation deadlines
  });
  it('does not expose a recycled hidden card through its former public token',()=>{
   const f=fixture(),card=f.s.deck.at(-1)!;f.s.cardTokens={[card.id]:'previously-revealed'};f.match();const e=f.s.invalidMatches![0];expect(e.penalty.cardId).not.toBe('previously-revealed');expect(f.s.players[0].slots.at(-1)!.card).toBe(card);expect(project(f.s,f.d,'p1').players[0].slots.at(-1)!.value).toBeUndefined();
-  const next=f.s.deck.at(-1)!;f.s.cardTokens[next.id]='another-known-card';f.send('p1',{type:'draw',source:'draw',turn:0,window:f.s.window});expect(f.s.cardTokens[next.id]).toBeUndefined();assertCards(f.s);
+  const next=f.s.deck.at(-1)!;f.s.cardTokens[next.id]='another-known-card';f.send('p1',{type:'draw',source:'draw',turn:0,window:f.s.window});expect(f.s.cardTokens[next.id]).not.toBe('another-known-card');const observer=project(f.s,f.d,'p0');expect(observer.held?.cardId).toBe(f.s.movements.at(-1)!.cardId);expect(observer.held?.value).toBeUndefined();expect(JSON.stringify(observer)).not.toContain('another-known-card');assertCards(f.s);
  });
  it('does not delay draw, resolution, special actions or other matches',()=>{
   const f=fixture();f.match();const e=f.s.invalidMatches![0];f.match(2,[2]);f.send('p1',{type:'draw',source:'discard',turn:f.s.turn,window:f.s.window});f.at(f.s.visualUntil);
@@ -45,6 +45,11 @@ describe('authoritative invalid attempts with independent presentation deadlines
  it('deduplicates identical accepted commands without reserving cards or events twice',async()=>{
   const f=fixture(),rooms=new Rooms(new MemoryStore(),config({}),f.d),created=await rooms.create('Ada',crypto.randomUUID()),room=created.room;f.s.room=room.data.state.room;room.data.state=f.s;room.controllers.set('p0','socket');
   const cmd=f.command({type:'match',window:f.s.window,slots:[f.ref()]});const [a,b]=await Promise.all([rooms.command(room,'p0','socket',cmd),rooms.command(room,'p0','socket',cmd)]);expect(a).toEqual(b);expect(room.data.state.players[0].slots).toHaveLength(5);expect(room.data.state.invalidMatches).toHaveLength(1);assertCards(room.data.state);
+  const second=await rooms.command(room,'p0','socket',{...cmd,id:crypto.randomUUID()});
+  expect(second.results).toEqual(['wrong']);
+  const events=room.data.state.invalidMatches!;
+  expect(events).toHaveLength(2);expect(events[0].attempted.cardId).toBe(events[1].attempted.cardId);
+  expect(events[0].penalty.cardId).not.toBe(events[1].penalty.cardId);assertCards(room.data.state);
  });
  it('captures the original attempted card before a queued late penalty outlives its slot revision',()=>{
   const f=fixture();const rest=f.s.deck.splice(0,f.s.deck.length-1);f.s.discard.unshift(...rest);f.send('p1',{type:'draw',source:'draw',turn:0,window:f.s.window});

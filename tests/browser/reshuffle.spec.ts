@@ -30,17 +30,30 @@ for(const reduced of [false,true])test(`synchronized isolated reshuffle, low lay
   expect(state(guest).held?.value).toBeUndefined();await expect(draw).toBeDisabled();await expect(draw.locator('img')).toHaveCount(0);await expect(page.locator('.stack-layer')).toHaveCount(0);expect(await draw.boundingBox()).toEqual(before);
   await advance(5000);expect(state(page).reshuffling).toBeUndefined();await expect(page.locator('.reshuffle-ghost')).toHaveCount(0);await expect(discard).toBeEnabled();
   await page.screenshot({path:`artifacts/reshuffle-${reduced?'reduced':'full'}-empty.png`});
-  const protectedValue=state(page).held!.value;await discard.click();await expect.poll(()=>!!state(page).reshuffling).toBe(true);const event=state(page).reshuffling!;await expect.poll(()=>state(guest).reshuffling?.id).toBe(event.id);await expect(discard).toBeDisabled();
-  await advance(event.moveAt-now-50);await expect(page.locator('.flying-card')).toHaveCount(0);await expect(page.locator('.reshuffle-ghost')).toHaveCount(0);const protectedPixels=await discard.screenshot();
+  for(const p of pages)await expect(p.locator('.pending-card.occupied > .card-face')).toBeVisible();
+  const {value:protectedValue,cardId:protectedId}=state(page).held!;await discard.click();await expect.poll(()=>!!state(page).reshuffling).toBe(true);const event=state(page).reshuffling!;await expect.poll(()=>state(guest).reshuffling?.id).toBe(event.id);await expect(discard).toBeDisabled();
+  const incoming=guest.locator(reduced?'[data-endpoint=discard]':'[data-motion=discard]');
+  await expect.poll(()=>incoming.evaluate(el=>el.getAnimations({subtree:true}).length)).toBeGreaterThan(0);
+  await incoming.evaluate(el=>{for(const a of el.getAnimations({subtree:true})){a.pause();a.currentTime=160;}});
+  await advance(event.moveAt-now-50);await expect(page.locator('.flying-card')).toHaveCount(0);await expect(page.locator('.reshuffle-ghost')).toHaveCount(0);await expect(discard).toHaveAttribute('data-card-id',protectedId!);const protectedPixels=await discard.screenshot();
   // Observe intermediate motion through the independent ghost animations, not screenshots alone.
   await advance(event.moveAt+300-now);
   await expect(page.locator('.reshuffle-ghost')).toHaveCount(10);
+  await expect(guest.locator('.reshuffle-ghost')).toHaveCount(0);
+  await incoming.evaluate(el=>{for(const a of el.getAnimations({subtree:true}))a.finish();});
+  await expect(guest.locator('.reshuffle-ghost')).toHaveCount(10);
   const middle=await page.locator('.reshuffle-ghost').last().evaluate(el=>({rect:el.getBoundingClientRect().toJSON(),transform:getComputedStyle(el).transform,src:(el as HTMLImageElement).src}));
   expect(middle.src).toContain('back');const origin=await page.locator('.reshuffle-ghost').last().evaluate(el=>({left:parseFloat((el as HTMLElement).style.left),top:parseFloat((el as HTMLElement).style.top)}));expect(origin.left).toBeCloseTo(discardBox!.x,2);expect(origin.top).toBeCloseTo(discardBox!.y,2);if(!reduced){expect(middle.rect.x).toBeLessThan(discardBox!.x);expect(middle.rect.x).toBeGreaterThan(before!.x-20);}expect(state(page).discard).toBe(protectedValue);
   await expect(discard.locator('.card-front img')).toHaveAttribute('alt',`Card ${protectedValue}`);
   expect(await discard.boundingBox()).toEqual(discardBox);expect(await topNode!.evaluate(el=>el.isConnected)).toBe(true);expect(await canonical!.evaluate(el=>el.isConnected)).toBe(true);
   await page.screenshot({path:`artifacts/reshuffle-${reduced?'reduced':'full'}-moving.png`});
-  await advance(350);expect((await discard.screenshot()).equals(protectedPixels)).toBe(true);await page.screenshot({path:`artifacts/reshuffle-${reduced?'reduced':'full'}-midflight.png`});const later=await page.locator('.reshuffle-ghost').last().evaluate(el=>getComputedStyle(el).transform);if(!reduced)expect(later).not.toBe(middle.transform);
+  await advance(350);
+  const midflightPixels=await discard.screenshot();
+  if(!midflightPixels.equals(protectedPixels)){
+   await test.info().attach('discard-at-landing',{body:protectedPixels,contentType:'image/png'});
+   await test.info().attach('discard-during-reshuffle',{body:midflightPixels,contentType:'image/png'});
+  }
+  expect(midflightPixels.equals(protectedPixels)).toBe(true);await page.screenshot({path:`artifacts/reshuffle-${reduced?'reduced':'full'}-midflight.png`});const later=await page.locator('.reshuffle-ghost').last().evaluate(el=>getComputedStyle(el).transform);if(!reduced)expect(later).not.toBe(middle.transform);
   // Refresh only the spectator while the server holds the same event and restores its remaining time.
   const beforeRefresh=state(guest).seq;const clockSynced=new Promise<void>(resolve=>guest.once('websocket',socket=>socket.on('framereceived',frame=>{const raw=String(frame.payload);if(raw.startsWith('43')&&raw.includes('"now"'))resolve();})));await guest.reload();await clockSynced;await expect(guest.locator('.game')).toHaveAttribute('data-phase','INTER_TURN');await expect.poll(()=>state(guest).seq>beforeRefresh&&state(guest).players.every(p=>p.connected)&&!state(guest).paused).toBe(true);expect(state(guest).reshuffling?.id).toBe(event.id);await advance(Math.max(0,room.data.state.reshuffling!.moveAt-now)+100);
   // The fake clock is stopped inside the reconnect delay. Let layout settle, then

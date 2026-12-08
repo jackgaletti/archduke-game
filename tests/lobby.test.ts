@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { Rooms } from '../src/server/rooms';
+import { Rooms, unusedRoomCode } from '../src/server/rooms';
 import { MemoryStore, type RecordData } from '../src/server/store';
 import { config } from '../src/server/config';
 import { project, tick } from '../src/engine/engine';
@@ -22,6 +22,27 @@ async function fixture(count=2){
 }
 
 describe('persistent room lobby',()=>{
+ it('retries an occupied six-character code before assigning a free one',()=>{
+  let picks=0;
+  const used=new Set(['AAAAAA','BBBBBB']);
+  expect(unusedRoomCode(used,max=>{expect(max).toBe(32);return Math.floor(picks++/6);})).toBe('CCCCCC');
+  expect(picks).toBe(18);
+ });
+ it('keeps migrated invite tokens and old codes valid across restarts and expires all aliases with the room',async()=>{
+  const f=await fixture();
+  await f.rooms.transaction(f.room,({state:s})=>{s.code='0A11C0FFEE00';s.invite='CaseSensitiveOldInvite';});
+  const id=f.state().room;
+  let rooms=new Rooms(f.store,config({}),f.deps);
+  const code=rooms.rooms.get(id)!.data.state.code;
+  expect(code).toMatch(/^[A-HJ-NP-Z2-9]{6}$/);
+  rooms=new Rooms(f.store,config({}),f.deps);
+  const room=rooms.rooms.get(id)!;
+  for(const key of [code,'  '+code.toLowerCase()+'  ','0a11c0ffee00','CaseSensitiveOldInvite'])expect(rooms.findInvite(key)).toBe(room);
+  for(const invalid of ['O0I1AB','ABC','caseSensitiveOldInvite',id])expect(rooms.findInvite(invalid)).toBeUndefined();
+  expect(room.data.state.code).toBe(code);
+  room.data.lastActive=f.deps.now()-7200001;await rooms.timers();
+  for(const key of [code,'0A11C0FFEE00','CaseSensitiveOldInvite'])expect(rooms.findInvite(key)).toBeUndefined();
+ });
  it('creates and joins without cards, synchronizes readiness and requires explicit host start',async()=>{
   const f=await fixture();const published:unknown[]=[];f.room.publish=make=>published.push(f.participants.map(p=>make(p.seat).lobby));
   expect(f.view().lobby).toMatchObject({inProgress:false,canStart:false});expect(f.state().deck).toEqual([]);expect(f.state().players.every(p=>!p.ready&&!p.slots.length)).toBe(true);
@@ -31,7 +52,7 @@ describe('persistent room lobby',()=>{
   await f.send(0,{type:'ready',ready:true});expect(f.view().lobby?.canStart).toBe(true);expect(f.state().phase).toBe('LOBBY');expect((await f.send(1,{type:'start'})).ok).toBe(false);
   const action=f.command(0,{type:'start'}),id=f.participants[0].seat;
   const replies=await Promise.all([f.rooms.command(f.room,id,id,action),f.rooms.command(f.room,id,id,action)]);expect(replies[1]).toEqual(replies[0]);
-  expect(f.view().lobby).toBeUndefined();expect(f.state().game).toBe(1);expect(f.state().round).toBe(1);expect(f.state().movements.filter(m=>m.kind==='deal')).toHaveLength(8);expect(f.state().initialPeek!.hideAt-f.state().initialPeek!.revealAt).toBe(2360);
+  expect(f.state().phase).toBe('INITIAL_PEEK');expect(f.view().lobby).toBeUndefined();expect(f.state().game).toBe(1);expect(f.state().round).toBe(1);expect(f.state().movements.filter(m=>m.kind==='deal')).toHaveLength(8);expect(f.view().manualInitialFlip).toBe(true);expect(f.view().initialPeek).toBeUndefined();
   expect((await f.send(0,{type:'start'})).ok).toBe(false);assertCards(f.state());
  });
  it('requires the minimum roster and gives disconnected seats the existing reconnection grace',async()=>{
@@ -74,11 +95,38 @@ describe('persistent room lobby',()=>{
   await f.advance(100000);expect(f.state().phase).toBe('LOBBY');expect(f.state().movements).toEqual([]);expect(f.rooms.auth(f.room,late.credential)).toBe(late.seat);
   expect((await f.rooms.command(f.room,f.participants[0].seat,f.participants[0].seat,old)).code).toBe('STALE');
  });
- it('New Game resets the whole room once after the final podium',async()=>{
-  const f=await fixture();await f.start();f.state().phase='GAME_RESULTS';f.state().round=4;f.state().initialPeek=undefined;f.state().players.forEach(p=>{p.reviewingResults=true;p.viewingLeaderboard=true;});
-  const late=await f.rooms.join(f.room,'Late',crypto.randomUUID());const invite=f.state().invite;const cmd=f.command(1,{type:'next'}),guest=f.participants[1].seat;
-  const first=await f.rooms.command(f.room,guest,guest,cmd);expect(first.ok).toBe(true);const generation=f.state().game;expect(await f.rooms.command(f.room,guest,guest,cmd)).toEqual(first);expect(f.state().game).toBe(generation);
-  expect(f.state().invite).toBe(invite);expect(f.view().lobby?.inProgress).toBe(false);expect(f.state().players.map(p=>p.id)).toContain(late.seat);expect(f.state().players.every(p=>!p.ready)).toBe(true);expect(f.state().round).toBe(0);
+ it('keeps a finished table for each reviewer across a lobby return, Home, timeout and server restart',async()=>{
+  const f=await fixture(3);await f.start();const state=f.state();
+  state.phase='GAME_RESULTS';state.round=4;state.initialPeek=undefined;
+  state.players.forEach(p=>{p.reviewingResults=true;p.viewingLeaderboard=false;});
+  state.history=Array.from({length:4},()=>state.players.map((p,i)=>({player:p.id,sum:i+2,place:i+1,count:4,lowest:0,tie:''})));
+  const late=await f.rooms.join(f.room,'Late',crypto.randomUUID());
+  const host=f.participants[0].seat,guest=f.participants[1].seat,last=f.participants[2].seat;
+  const next=()=>({id:crypto.randomUUID(),game:state.game,round:4,type:'next'});
+  await f.send(1,{type:'next'});await f.send(1,{type:'next'});
+  for(let step=0;step<2;step++)await f.send(0,{type:'next'});
+  const final=f.view(1),close=next();
+  const first=await f.rooms.command(f.room,host,host,close);expect(first.ok).toBe(true);
+  expect(await f.rooms.command(f.room,host,host,close)).toEqual(first);
+  expect(f.view().lobby?.inProgress).toBe(false);expect(f.view(1).viewingFinalScores).toBe(true);
+  expect(f.view(2).players.find(p=>p.id===last)?.viewingLeaderboard).toBe(false);
+  expect(project(f.state(),f.deps,late.seat)).toMatchObject({phase:'LOBBY',history:[]});
+  await f.rooms.leave(f.room,host);await f.advance(2*60*60*1000+1);
+  expect(f.rooms.rooms.has(state.room)).toBe(true);
+  const restored=new Rooms(f.store,config({}),f.deps),room=restored.rooms.get(state.room)!;
+  await restored.connect(room,guest,guest);await restored.connect(room,last,last);
+  const review=()=>project(room.data.state,f.deps,guest);
+  expect(review().history).toEqual(final.history);expect(review().viewingFinalScores).toBe(true);
+  expect(review().players.map(p=>[p.name,p.slots])).toEqual(final.players.map(p=>[p.name,p.slots]));
+  await restored.command(room,guest,guest,next());expect(review().lobby?.inProgress).toBe(false);
+  for(const showingFinal of [false,true]){
+   expect((await restored.command(room,last,last,next())).ok).toBe(true);
+   const view=project(room.data.state,f.deps,last);expect(!!view.viewingFinalScores).toBe(showingFinal);
+   expect(view.players.find(p=>p.id===last)?.viewingLeaderboard).toBe(true);
+  }
+  expect((await restored.command(room,last,last,next())).ok).toBe(true);
+  expect(project(room.data.state,f.deps,last).lobby?.inProgress).toBe(false);
+  expect(room.data.state.players.every(p=>!p.finishedTable)).toBe(true);
  });
  it('abandoning a pending reshuffle invalidates its event and queued game work',async()=>{
   const f=await fixture();await f.start();const s=f.state(),actor=f.participants[0].seat;

@@ -58,11 +58,9 @@
 .seat{position:relative;flex:none}
 .seat.opponent{width:var(--opponent-width)}
 .seat-heading{position:relative;width:var(--hand-width);height:40px;display:flex;align-items:center;justify-content:center;gap:6px;font-size:clamp(16px,1.5vw,22px);line-height:1.2;white-space:nowrap}
-.seat-heading>span:not(.turn-triangle),.seat-heading>button{overflow:hidden;text-overflow:ellipsis;max-width:100%}
-.seat-heading>button{font:inherit;padding:0;min-height:30px;border:0}
-.turn-triangle{width:0;height:0;border-top:6px solid transparent;border-bottom:6px solid transparent;border-left:9px solid var(--gold);opacity:0;flex:none;transform:translateX(-5px);transition:opacity 300ms ease,transform 350ms ease;position:relative}
-.turn-seat .turn-triangle{opacity:1;transform:none}
-.caller-name{color:var(--gold)}
+.turn-seat .seat-heading{color:white}
+[data-ready=false] :is(.lobby-name,.player-name){color:#40506a}
+[data-ready=true] :is(.lobby-name,.player-name){color:var(--navy)}
 .hand,.card-grid{position:relative;width:var(--hand-width);height:var(--hand-height)}
 .card{position:relative;display:block;flex:none;width:var(--card-width);aspect-ratio:5/7;min-height:0;padding:0!important;border:0!important;background:transparent!important;border-radius:6px;perspective:calc(var(--card-width) * 8)}
 .card:disabled{opacity:1}.card:active:not(:disabled){transform:none}
@@ -85,7 +83,7 @@
 .personal-area{min-height:calc(100% - var(--header-height) - var(--strip-height) - 52px);padding:16px var(--outer-pad) 28px;display:grid;align-content:center;justify-content:center}
 .lower-composition{display:flex;align-items:flex-start;gap:var(--zone-gap)}
 .seat.own{--card-width:var(--primary-card);width:calc(3 * var(--primary-card) + 8px + var(--zone-gap));height:calc(var(--hand-height) + 40px)}
-.own .seat-heading{justify-content:center;font-size:22px}
+
 .own-pending-zone{position:absolute;left:calc(2 * var(--primary-card) + 8px + var(--zone-gap));top:calc(40px + .7 * var(--primary-card) + 4px)}
 .center-table{position:relative;margin-top:calc(40px + .7 * var(--primary-card) + 4px);min-width:calc(2 * var(--primary-card) + var(--zone-gap))}
 .piles{display:flex;gap:calc(var(--zone-gap) * 1.65);align-items:start}.draw-stack{position:relative;isolation:isolate}
@@ -99,21 +97,27 @@
 .burst-layer{z-index:20}.call-burst{position:absolute;width:120px;height:120px;border-radius:50%;border:8px solid var(--gold);box-shadow:0 0 18px 8px var(--gold);pointer-events:none;will-change:transform,opacity}.call-burst[data-reduced=true]{inset:0;width:100%;height:100%;border:0;box-shadow:none;border-radius:0;background:var(--gold)}
 dialog{background:var(--main);color:var(--navy)}dialog::backdrop{background:#d9e0e8d9}
 dialog.results{width:min(640px,calc(100vw - 32px));max-height:85svh;border:0;border-radius:8px;padding:40px;text-align:center}
+.game[data-space-progress] :is(.results,.round-next,.next-results,.ready-control):focus{outline:none}
 h2{font-family:'Dela Gothic One',cursive;font-weight:400}.results h2{font-size:clamp(24px,3.5vw,38px);margin-bottom:28px}
 .close-dialog{position:absolute;right:8px;top:8px;min-height:30px;padding:4px 8px;border:0}
 .leaderboard{padding:0;margin:0 0 28px;list-style:none;display:grid;gap:10px;text-align:left}.leaderboard li{display:grid;grid-template-columns:48px 1fr auto;align-items:center;gap:16px;padding:16px 18px;background:var(--strip);font-size:clamp(14px,2vw,23px)}.leaderboard li:first-child{background:var(--navy);color:var(--main);padding-block:24px}.leaderboard .place{font-size:1.4em;color:var(--gold)}.leaderboard .player-name{overflow-wrap:anywhere}.overall-score{font-variant-numeric:tabular-nums}.results .next-results,.last-place>.primary{min-height:48px;padding:12px 28px;font-size:14px}.results.last-place h2{font-size:clamp(32px,5vw,58px);line-height:1.35;overflow-wrap:anywhere}
 .card-inspector{width:min(460px,calc(100vw - 24px));max-height:90svh;border:1px solid #8998ad;border-radius:8px;padding:30px 24px;text-align:center;overflow:auto}.card-inspector h2{font-size:20px}.slot-choices{display:flex;flex-wrap:wrap;gap:6px;max-height:160px;overflow:auto;margin-bottom:20px}.slot-choices button{min-width:42px;font:14px system-ui;padding:8px}.slot-choices [aria-pressed=true]{background:var(--navy);color:var(--main)}.inspection-card{--card-width:min(190px,35vw);margin:0 auto 10px}.card-inspector p{margin:0;font-size:13px}
-@media(max-width:899px){.opponent-strip{padding-top:10px;gap:12px 6px}.opponent .seat-heading{font-size:16px}.opponent .turn-triangle{border-left-width:7px}}
-@media(max-width:699px){.game-header{gap:6px;padding-inline:12px}.game .archduke-button,.game .round-next{min-inline-size:calc(9ch + 18px);font-size:18px;padding:7px 9px}.round-label,.invite-control>button{font-size:11px}.invite-control>button{gap:4px}.lower-composition{flex-direction:column}.center-table{margin-top:0;align-self:center}.personal-area{padding-top:12px;padding-bottom:24px}.own .seat-heading{font-size:18px}.opponent .seat-heading{font-size:12px}.opponent .preparation{font-size:10px}.table-actions{gap:4px}.table-actions button{font-size:12px}dialog.results{padding:36px 20px}.leaderboard li{gap:8px;grid-template-columns:32px 1fr auto}}
+@media(max-width:899px){.opponent-strip{padding-top:10px;gap:12px 6px}.seat .seat-heading{font-size:16px}}
+@media(max-width:699px){.game-header{gap:6px;padding-inline:12px}.game .archduke-button,.game .round-next{min-inline-size:calc(9ch + 18px);font-size:18px;padding:7px 9px}.round-label,.invite-control>button{font-size:11px}.invite-control>button{gap:4px}.lower-composition{flex-direction:column}.center-table{margin-top:0;align-self:center}.personal-area{padding-top:12px;padding-bottom:24px}.seat .seat-heading{font-size:12px}.opponent .preparation{font-size:10px}.table-actions{gap:4px}.table-actions button{font-size:12px}dialog.results{padding:36px 20px}.leaderboard li{gap:8px;grid-template-columns:32px 1fr auto}}
 @supports(padding:max(0px)){.game-header{padding-top:max(12px,env(safe-area-inset-top))}.table-actions{padding-bottom:max(6px,env(safe-area-inset-bottom))}.game{padding-left:env(safe-area-inset-left);padding-right:env(safe-area-inset-right)}}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{scroll-behavior:auto!important;transition:none!important;animation:none!important}}
 
-.name-mark{--status-space:20px;position:relative;display:flex;align-items:center;gap:6px;max-width:calc(var(--name-width,100%) - 2 * var(--status-space));min-width:0;overflow:visible}.name-mark>button{font:inherit;border:0;padding:0;min-height:30px}
-/* The 4px minimum also protects small lowercase j overhangs in Linux Chromium. */
-.name-mark>.player-name{display:block;min-width:0;padding:.12em max(.2em,4px);line-height:1.5;overflow:hidden;text-overflow:ellipsis}
-/* A zero-offset blur follows the rendered glyphs, outside their ellipsis clip.
-   Existing status gutters leave room for both the arrow and the soft halo. */
-.turn-seat .player-name{filter:drop-shadow(0 0 3px var(--gold))}
+.seat-heading{--name-limit:min(var(--name-width,100%),var(--plate-width))}
+.own .seat-heading{--name-limit:min(var(--name-width,100%),calc(var(--hand-width) * .85))}
+.name-mark{
+ position:relative;display:flex;align-items:center;justify-content:center;
+ width:max-content;min-width:min(var(--plate-width),var(--name-limit));max-width:var(--name-limit);
+ padding-inline:8px;height:min(1.75em,32px);
+}
+.turn-seat .name-mark{background:var(--navy);border-radius:4px}
+.name-mark>button{font:inherit;border:0;padding:0;min-height:30px}
+.name-mark>.player-name{display:flex;align-items:center;justify-content:center;gap:4px;min-width:0;text-align:center;padding:.12em 0;line-height:1.5;white-space:pre}
+.caller-crown{width:1em;height:1em;flex:none;pointer-events:none;transform:translateX(-4px)}
 .name-mark>.give-target{background:transparent!important;color:inherit;border:0!important;box-shadow:none!important;text-decoration:none;transition:color 150ms ease!important}.name-mark>.give-target:disabled{opacity:1}.name-mark>.give-target[data-hovered=true]:not(:disabled),.name-mark>.give-target:focus-visible:not(:disabled){background:transparent!important;color:#394674;text-decoration:none}
 .card-grid>.card:active:not(:disabled){transform:translate3d(var(--slot-x),var(--slot-y),0)}
 
@@ -125,7 +129,7 @@ h2{font-family:'Dela Gothic One',cursive;font-weight:400}.results h2{font-size:c
 .name-mark::after{content:none}.game .archduke-button.called:disabled{border:2px solid var(--navy)}
 .invite-control>button:hover:not(:disabled){background:transparent;color:#394674;text-decoration:underline;text-underline-offset:5px}
 .opponent .hand,.opponent .waiting-hand{margin-inline:auto}.waiting-hand{width:var(--hand-width);position:relative}.waiting-hand>.card-grid{width:calc(2 * var(--card-width) + var(--card-gap));margin-inline:auto}
-.waiting-slot{outline:2px dotted #64738b;outline-offset:-2px}.ready-button{display:block;margin:10px auto 0}.ready-check{font:16px system-ui;color:var(--navy)}
+.waiting-slot{outline:2px dotted #64738b;outline-offset:-2px}.ready-button{display:block;margin:10px auto 0}
 .seat.own{width:calc(var(--hand-reserve) + var(--zone-gap) + var(--central-card))}
 .own-pending-zone{left:calc(var(--hand-reserve) + var(--zone-gap));top:calc(40px + (var(--hand-height) - var(--central-card) * 1.4) / 2)}
 .own-pending-zone .card,.center-table .card{--card-width:var(--central-card)}
@@ -133,9 +137,11 @@ h2{font-family:'Dela Gothic One',cursive;font-weight:400}.results h2{font-size:c
 .pending-card.occupied:hover:not(:disabled),.pending-card.occupied:focus-visible{filter:drop-shadow(0 4px 4px #1b1e4330)}
 .empty-pile{outline:0}
 .table-actions{justify-content:flex-start}.personal-area{padding-inline:var(--outer-pad)}
-@media(max-width:699px){.center-table{margin-top:20px}}
+@media(max-width:699px){
+ .center-table{margin-top:20px}
+ .game:is([data-phase=LOBBY],[data-phase=NEXT_ROUND_COUNTDOWN],[data-phase=INITIAL_PEEK]) .seat.own{margin-bottom:32px}
+}
 @media(min-width:700px){.lower-composition{transform:translateX(clamp(12px,1.4vw,22px))}}
-.name-mark .turn-triangle{position:absolute;right:calc(100% + 6px - max(.2em,4px))}
 .resizing .card-grid>.card{transition:none}
 .opponent .inspect-hand,.opponent .preparation{left:50%;translate:-50% 0}
 /* Compact grouped composition; public row coordinates animate without changing target identities. */
@@ -150,3 +156,6 @@ h2{font-family:'Dela Gothic One',cursive;font-weight:400}.results h2{font-size:c
 .game .give-area,.game .give-area:hover,.game .give-area:active{position:absolute;z-index:200;min-height:0;padding:0;border:0;border-radius:0;background:transparent;box-shadow:none;transform:none;transition:none;cursor:pointer}
 .game .give-area:focus-visible{outline:none}
 .seat:has(>.give-area:focus-visible) .give-target{outline:2px solid var(--navy);outline-offset:3px}
+
+.seat .seat-heading{align-items:flex-end;padding-bottom:8px}
+.game .hand-choice,.game .hand-choice:hover:not(:disabled),.game .hand-choice:active:not(:disabled){position:absolute;inset:auto 0 -8px;width:100%;height:40px;min-height:0;padding:0;border:0;background:transparent;box-shadow:none;transform:none}

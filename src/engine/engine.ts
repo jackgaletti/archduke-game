@@ -1,23 +1,39 @@
+import { travelEnd } from '../shared/card-travel.js';
 import { normalizeRows, reflowAfterRemoval, addToHand } from './hand.js';
 import { MAX_PLAYERS, playerCountSchema } from '../shared/protocol.js';
 import type { Command, Target, Reply, View, Result } from '../shared/protocol.js';
-import { type State, type Dependencies, type Card, type Player, type Slot, need, deck, shuffle, matches, occupied, sum, newPlayer, createState } from './model.js';
+import { type State, type Dependencies, type Card, type Player, type Slot, type MatchBatch, need, deck, shuffle, matches, occupied, sum, newPlayer, createState } from './model.js';
 const active=(s:State)=>!['LOBBY','NEXT_ROUND_COUNTDOWN','ROUND_RESULTS','GAME_RESULTS'].includes(s.phase);
 const player=(s:State,id:string)=>{const p=[...s.players,...s.waiting??[]].find(p=>p.id===id);need(p,'Unknown seat');return p;};
 const endpoint=(p:string,i:number)=>`${p}:${i}`;
 const ident=(s:State)=>`${s.game}.${s.round}.${++s.serial}`;
 function slot(s:State,t:Target):Slot {const p=player(s,t.player);const v=p.slots[t.slot];need(v?.card&&v.rev===t.rev,'The selected slot changed. Select again.','STALE');return v;}
 function log(s:State,text:string){s.activity=[text,...s.activity].slice(0,12);}
-function movement(s:State,d:Dependencies,kind:string,from:string,to:string,value?:number,privateTo?:string,at?:number,under?:number){
- const start=at??Math.max(d.now(),s.visualUntil); const end=start+d.motion;
- s.movements.push({id:ident(s),kind,from,to,start,end,...(privateTo?{privateTo}:{}),...(value===undefined?{}:{value}),...(under===undefined?{}:{under})});
- s.movements=s.movements.filter(m=>m.end>d.now()-1000).slice(-104);
+function cardToken(s:State,c:Card){return (s.cardTokens??={})[c.id]??=ident(s);}
+function readyToMove(s:State,cardId:string){
+ let ready=0;
+ for(const m of s.movements)if(m.cardId===cardId||m.returnCardId===cardId)ready=Math.max(ready,travelEnd(m));
+ for(const e of s.invalidMatches??[]){
+  if(e.penalty.cardId===cardId)ready=Math.max(ready,e.end);
+  if(e.attempted.cardId===cardId)ready=Math.max(ready,e.flightAt);
+ }
+ return ready;
+}
+type TravelOptions={value?:number;privateTo?:string;at?:number;under?:number;card?:Card;returnCard?:Card};
+function movement(s:State,d:Dependencies,kind:string,from:string,to:string,{value,privateTo,at,under,card,returnCard}:TravelOptions={}){
+ const now=d.now(),start=at??Math.max(now,s.visualUntil),end=start+d.motion;
+ // Rule deadlines retain their original timing. Only the visual track can
+ // overlap independent moves or wait for the previous leg of the same card.
+ const cardId=card&&cardToken(s,card),returnCardId=returnCard&&cardToken(s,returnCard);
+ const travelAt=Math.max(at??now,cardId?readyToMove(s,cardId):0,returnCardId?readyToMove(s,returnCardId):0);
+ s.movements=s.movements.filter(m=>travelEnd(m)>d.now()-1000);
+ s.movements.push({id:ident(s),kind,from,to,start,end,cardId,returnCardId,...(travelAt!==start?{travelAt}:{}),...(privateTo?{privateTo}:{}),...(value===undefined?{}:{value}),...(under===undefined?{}:{under})});
  s.visualUntil=Math.max(s.visualUntil,end);
 }
 // A separate supply barrier: the current phase, held card and movement timeline stay intact.
 function beginReshuffle(s:State,d:Dependencies,departure=false){
  if(s.reshufflePending||s.reshuffling||s.deck.length||s.discard.length<2)return false;
- const start=d.now(),moveAt=Math.max(start,s.visualUntil,...s.movements.filter(m=>m.to==='discard').map(m=>m.end+120))+(departure?d.motion:0)+250;
+ const start=d.now(),moveAt=Math.max(start,s.visualUntil,...s.movements.filter(m=>m.to==='discard').map(travelEnd))+(departure?d.motion:0)+250;
  s.reshuffling={id:ident(s),start,moveAt,end:moveAt+1700,count:s.discard.length-1,cards:[],collected:false};
  log(s,'The discard pile is reshuffling, keeping its top card.');return true;
 }
@@ -32,11 +48,11 @@ function supply(s:State,d:Dependencies,normalDraw=false):Card|undefined{
  return card;
 }
 const available=(s:State)=>s.deck.length+(s.reshuffling?.cards.length??0)+Math.max(0,s.discard.length-1);
-function append(s:State,d:Dependencies,p:Player,c:Card,kind:string,animate=true){const index=p.slots.length;addToHand(p,{rev:1,card:c});if(animate)movement(s,d,kind,'draw',endpoint(p.id,index));}
+function append(s:State,d:Dependencies,p:Player,c:Card,kind:string,animate=true){const index=p.slots.length;addToHand(p,{rev:1,card:c});if(animate)movement(s,d,kind,'draw',endpoint(p.id,index),{card:c});}
 function remembers(p:Player,c:Card){return (p.seen??=[]).includes(c.id);}
 function remember(p:Player,c:Card){if(![11,12].includes(c.value)||remembers(p,c))return;p.seen!.push(c.id);}
 function forget(p:Player,c:Card){p.seen=(p.seen??[]).filter(id=>id!==c.id);}
-function matchKnown(s:State,d:Dependencies,p:Player,t:Target,v:Slot){normalizeRows(p);const overflow=occupied(p)>4;const card=v.card!;forget(p,card);v.card=undefined;v.rev++;if(overflow)reflowAfterRemoval(p,v.row!);s.discard.push(card);movement(s,d,'match',endpoint(p.id,t.slot),'discard',card.value,undefined,undefined,s.discard.at(-2)?.value);if(!occupied(p)){endRound(s,d);return;}effect(s,p.id,card.value);}
+function matchKnown(s:State,d:Dependencies,p:Player,t:Target,v:Slot){normalizeRows(p);const overflow=occupied(p)>4;const card=v.card!;forget(p,card);v.card=undefined;v.rev++;if(overflow)reflowAfterRemoval(p,v.row!);s.discard.push(card);movement(s,d,'match',endpoint(p.id,t.slot),'discard',{card,value:card.value,under:s.discard.at(-2)?.value});if(!occupied(p)){endRound(s,d);return;}effect(s,p.id,card.value);}
 
 function blockSupply(s:State,d:Dependencies){pause(s,d,'No cards available');s.open=false;log(s,'No cards available. Host may redeal this round without awarding placements.');}
 function penalty(s:State,d:Dependencies,p:Player,t:Target){
@@ -45,12 +61,12 @@ function penalty(s:State,d:Dependencies,p:Player,t:Target){
  if(!card){if(!s.reshuffling&&!s.reshufflePending)blockSupply(s,d);return false;}
  normalizeRows(p);const beforeColumns=p.columns!;
  append(s,d,p,card,'penalty',false);
- const token=(c:Card)=>(s.cardTokens??={})[c.id]??=ident(s);
+ const attemptedId=attempt.cardId??(p.slots[t.slot]?.card?.id===attempt.card.id?cardToken(s,attempt.card):ident(s));
  const events=s.invalidMatches=(s.invalidMatches??[]).filter(e=>e.end>d.now()-1000);
- const start=Math.max(d.now(),...events.filter(e=>e.player===p.id).map(e=>e.end));
+ const start=Math.max(d.now(),readyToMove(s,attemptedId),...events.filter(e=>e.player===p.id).map(e=>e.end));
  const at=p.slots.length-1,destination=p.slots[at];
  events.push({id:ident(s),room:s.room,game:s.game,round:s.round,turn:batch.turn??s.turn,window:batch.window??s.window,seq:s.seq+1,player:p.id,reason:batch.late?'late':'incorrect',
-  attempted:{cardId:token(attempt.card),slot:t.slot,rev:t.rev,value:attempt.card.value},penalty:{cardId:token(card),slot:at,rev:destination.rev,row:destination.row!,column:destination.column!,beforeColumns},
+  attempted:{cardId:attemptedId,slot:t.slot,rev:t.rev,value:attempt.card.value},penalty:{cardId:cardToken(s,card),slot:at,rev:destination.rev,row:destination.row!,column:destination.column!,beforeColumns},
   start,faceUpAt:start+360,shakeEnd:start+720,flightAt:start+1080,end:start+1080+d.motion});
  if(p.slots[t.slot]?.card?.id===attempt.card.id)remember(p,attempt.card);
  log(s,`${p.name} received one unknown matching penalty card.`);return true;
@@ -83,27 +99,49 @@ function autoSkip(s:State){
   if(possible)break;s.effects.shift();log(s,`${player(s,e.actor).name}'s effect skipped: no legal target or card supply.`);
  }
 }
-function windowOpen(s:State,d:Dependencies){s.window=ident(s);s.open=true;s.phase=s.caller&&!s.finalTurns.length?'FINAL_MATCH_WINDOW':'INTER_TURN';s.unlockAt=d.now();}
+function windowOpen(s:State,d:Dependencies,drawDelay=0){s.window=ident(s);s.open=true;s.phase=s.caller&&!s.finalTurns.length?'FINAL_MATCH_WINDOW':'INTER_TURN';s.unlockAt=d.now()+drawDelay;}
 function matchingOpen(s:State){return s.open||(s.effects.length>0&&['INTER_TURN','FINAL_MATCH_WINDOW'].includes(s.phase));}
 export function startRound(s:State,d:Dependencies,redeal=false){
  const starter=(redeal?s.round===1:s.round===0)?s.players[d.randomInt(s.players.length)].id:s.history.at(-1)!.at(-1)!.player;
  if(!redeal)s.round++;
- if(redeal||s.round===1)s.roundStartsAt=undefined;
+ s.roundStartsAt=undefined;
  s.invalidMatches=[];s.cardTokens={};
- s.reshufflePending=undefined;s.reshuffling=undefined;s.pendingMatch=undefined;s.ranking=undefined;
+ s.reshufflePending=undefined;s.reshuffling=undefined;s.pendingMatch=undefined;s.deferredLate=undefined;s.ranking=undefined;
  s.deck=shuffle(deck(),d.randomInt);s.discard=[];s.held=undefined;s.effects=[];s.caller=undefined;s.finalTurns=[];s.lastTurn=undefined;s.open=false;s.window='';s.incorrectApplied=false;s.ending=false;s.paused=undefined;s.reveals=[];s.movements=[];s.next=starter;s.turn=0;s.visualUntil=d.now();s.unlockAt=d.now();s.restartAt=0;s.phase='INITIAL_PEEK';s.finalEndsAt=undefined;s.betweenRounds=false;
- for(const p of s.players){p.slots=Array.from({length:4},(_,i)=>({rev:1,card:s.deck.pop()!,row:i%2,column:Math.floor(i/2)}));p.columns=2;p.initial=undefined;p.initialOpen=[];p.seen=[];p.hidden=false;p.ready=false;p.reviewingResults=false;p.viewingLeaderboard=false;for(let i=0;i<4;i++){const start=d.now()+i*40;s.movements.push({id:ident(s),kind:'deal',from:'draw',to:endpoint(p.id,i),start,end:start+d.motion});}}
+ for(const p of s.players){p.slots=Array.from({length:4},(_,i)=>({rev:1,card:s.deck.pop()!,row:i%2,column:Math.floor(i/2)}));p.columns=2;p.initialFlip=undefined;p.initial=undefined;p.initialOpen=[];p.seen=[];p.hidden=false;p.ready=false;p.reviewingResults=false;p.viewingLeaderboard=false;for(let i=0;i<4;i++){const start=d.now()+i*40;s.movements.push({id:ident(s),kind:'deal',cardId:cardToken(s,p.slots[i].card!),from:'draw',to:endpoint(p.id,i),start,end:start+d.motion});}}
  s.visualUntil=d.now()+120+d.motion;
- s.initialPeek={revealAt:s.visualUntil,hideAt:s.visualUntil+2360,finishAt:s.visualUntil+2720,stage:0};
- log(s,`Round ${s.round}: automatic bottom-row peek.`);
+ s.initialPeek=undefined;
+ log(s,`Round ${s.round}: flip your bottom two cards.`);
 }
 export const roomLobby=(s:State)=>s.phase==='LOBBY'&&!s.betweenRounds;
 export function canStartGame(s:State,d:Dependencies){
  const eligible=s.players.filter(p=>p.connected||p.rejoinUntil!==undefined&&d.now()<p.rejoinUntil);
  return roomLobby(s)&&s.players.length<=MAX_PLAYERS&&playerCountSchema.safeParse(eligible.length).success&&eligible.every(p=>p.connected&&p.ready);
 }
-function returnToLobby(s:State,d:Dependencies){
- const participants=[...s.players,...s.waiting??[]].map(p=>({...newPlayer(p.id,p.name),connected:p.connected,rejoinUntil:p.connected?undefined:d.now()+d.grace}));
+function dismissResults(p:Player){
+ p.reviewingResults=false;p.viewingLeaderboard=false;p.viewingFinalScores=false;
+ delete p.finishedTable;
+}
+function advanceResults(p:Player,finalRound:boolean){
+ if(!p.viewingLeaderboard)p.viewingLeaderboard=true;
+ else if(finalRound&&!p.viewingFinalScores)p.viewingFinalScores=true;
+ else dismissResults(p);
+}
+
+function finishedTable(s:State,d:Dependencies,viewer:string){
+ // Only the public, scored table is needed after the original match has closed.
+ const {game,players,history,winners,caller,drawCount,discardCount,discard}=project(s,d,viewer);
+ return {game,players,history,winners,caller,drawCount,discardCount,discard};
+}
+
+function returnToLobby(s:State,d:Dependencies,actor:string){
+ const completed=s.phase==='GAME_RESULTS'?finishedTable(s,d,actor):undefined;
+ const participants=[...s.players,...s.waiting??[]].map(p=>{
+  const seat={...newPlayer(p.id,p.name),connected:p.connected,rejoinUntil:p.connected?undefined:d.now()+d.grace};
+  const table=p.finishedTable??(p.id!==actor&&p.reviewingResults?completed:undefined);
+  if(table){seat.finishedTable=table;seat.reviewingResults=true;seat.viewingLeaderboard=p.viewingLeaderboard;seat.viewingFinalScores=p.viewingFinalScores;}
+  return seat;
+ });
  const clean=createState(s.room,s.code,s.invite,participants.find(p=>p.id===s.host)!);
  const preserved={players:participants,host:s.host,game:s.game+1,seq:s.seq,serial:s.serial,acks:s.acks};
  // Recreate only match data. Sessions, invitations and socket controllers live on the room.
@@ -116,12 +154,12 @@ function beginReadyRound(s:State,d:Dependencies){
 }
 function maybeBeginReadyRound(s:State,d:Dependencies){
  if(!s.betweenRounds||!['LOBBY'].includes(s.phase)||!playerCountSchema.safeParse(s.players.length).success)return;
- if(s.round>=1&&s.round<4&&s.players.every(p=>p.ready&&p.connected&&!p.reviewingResults)){s.phase='NEXT_ROUND_COUNTDOWN';s.roundStartsAt??=d.now()+3000;}
+ if(s.round>=1&&s.round<4&&s.players.every(p=>p.ready&&p.connected&&!p.reviewingResults))beginReadyRound(s,d);
 }
 function prepareNextRound(s:State,d:Dependencies){
- s.reshufflePending=undefined;s.reshuffling=undefined;s.pendingMatch=undefined;s.ranking=undefined;
+ s.reshufflePending=undefined;s.reshuffling=undefined;s.pendingMatch=undefined;s.deferredLate=undefined;s.ranking=undefined;
  s.phase='LOBBY';s.betweenRounds=true;s.deck=deck();s.discard=[];s.held=undefined;s.caller=undefined;s.lastTurn=undefined;s.finalTurns=[];s.finalEndsAt=undefined;s.effects=[];s.movements=[];s.reveals=[];s.next='';s.open=false;
- for(const p of s.players){p.slots=[];p.columns=2;p.reviewingResults=false;p.viewingLeaderboard=false;p.initial=undefined;p.initialOpen=[];p.seen=[];p.hidden=false;}
+ for(const p of s.players){p.slots=[];p.columns=2;p.reviewingResults=false;p.viewingLeaderboard=false;p.initialFlip=undefined;p.initial=undefined;p.initialOpen=[];p.seen=[];p.hidden=false;}
  maybeBeginReadyRound(s,d);
 }
 function rank(s:State,d:Dependencies):Result[]|undefined{
@@ -158,6 +196,7 @@ function rank(s:State,d:Dependencies):Result[]|undefined{
 
 function endRound(s:State,d:Dependencies){
  if(s.history.length>=s.round)return;
+ s.finalEndsAt=undefined;
  if(s.reshuffling){s.ending=true;s.open=false;s.effects=[];s.reveals=[];return;}
  s.ending=true;s.open=false;s.effects=[];s.reveals=[];
  if(s.caller&&!s.incorrectApplied){const p=player(s,s.caller);if(sum(p)>Math.min(...s.players.map(sum))){const c=supply(s,d);if(!c){if(!s.reshuffling)blockSupply(s,d);return;}append(s,d,p,c,'incorrect-call');log(s,`${p.name} received the incorrect-call penalty.`);}s.incorrectApplied=true;}
@@ -178,20 +217,39 @@ export function connection(s:State,d:Dependencies,id:string,connected:boolean){
  if(connected)maybeBeginReadyRound(s,d);
  s.seq++;
 }
+export function shiftInitialFlips(s:State,shift:number){
+ for(const p of s.players)if(p.initialFlip){
+  p.initialFlip.revealAt+=shift;p.initialFlip.hideAt+=shift;p.initialFlip.finishAt+=shift;
+ }
+}
 function resumeRound(s:State,d:Dependencies){
  if(s.reshuffling){const shift=d.now()-s.paused!.since+d.restart;s.reshuffling.start+=shift;s.reshuffling.moveAt+=shift;s.reshuffling.end+=shift;}
- const paused=s.paused!;const shift=d.now()-paused.since+d.restart;s.visualUntil+=shift;s.unlockAt+=shift;if(s.roundStartsAt!==undefined)s.roundStartsAt+=shift;if(s.initialPeek){s.initialPeek.revealAt+=shift;s.initialPeek.hideAt+=shift;s.initialPeek.finishAt+=shift;}if(s.finalEndsAt!==undefined)s.finalEndsAt+=shift;for(const e of s.effects)if(e.viewUntil!==undefined)e.viewUntil+=shift;for(const r of s.reveals)r.until+=shift;for(const m of s.movements){m.start+=shift;m.end+=shift;}s.restartAt=d.now()+d.restart;s.paused=undefined;log(s,'Everyone is back. Resuming automatically.');
+ const paused=s.paused!;const shift=d.now()-paused.since+d.restart;
+ if(s.finalEndsAt!==undefined)s.finalEndsAt+=shift;
+ for(const e of s.invalidMatches??[])if(e.end>paused.since){
+  e.start+=shift;e.faceUpAt+=shift;e.shakeEnd+=shift;e.flightAt+=shift;e.end+=shift;
+ }
+ s.visualUntil+=shift;s.unlockAt+=shift;if(s.roundStartsAt!==undefined)s.roundStartsAt+=shift;shiftInitialFlips(s,shift);for(const e of s.effects)if(e.viewUntil!==undefined)e.viewUntil+=shift;for(const r of s.reveals)r.until+=shift;for(const m of s.movements){m.start+=shift;m.end+=shift;if(m.travelAt!==undefined)m.travelAt+=shift;}s.restartAt=d.now()+d.restart;s.paused=undefined;log(s,'Everyone is back. Resuming automatically.');
 }
-function finalDeadline(s:State,d:Dependencies){
- if(s.reshuffling||s.ending)return;
- if(s.phase!=='FINAL_MATCH_WINDOW'){s.finalEndsAt=undefined;return;}
- if(s.effects.length){s.finalEndsAt=undefined;return;}
- s.finalEndsAt??=Math.max(d.now(),s.visualUntil)+3000;
+function updateFinalMatchWindow(s:State,d:Dependencies){
+ if(s.phase!=='FINAL_MATCH_WINDOW'||s.ending)return false;
+ if(s.effects.length){
+  const hadDeadline=s.finalEndsAt!==undefined;
+  s.finalEndsAt=undefined;
+  return hadDeadline;
+ }
+ if(s.reshuffling||s.pendingMatch||s.paused||d.now()<s.restartAt)return false;
+ if(s.finalEndsAt===undefined){
+  s.finalEndsAt=Math.max(d.now(),s.visualUntil)+3000;
+  return true;
+ }
+ if(d.now()<s.finalEndsAt)return false;
+ endRound(s,d);return true;
 }
 export function tick(s:State,d:Dependencies):boolean{
  if(s.paused||s.players.length>MAX_PLAYERS)return false;
  let changed=false;
- if(s.phase==='NEXT_ROUND_COUNTDOWN'&&s.betweenRounds&&s.roundStartsAt!==undefined&&d.now()>=s.roundStartsAt&&s.players.every(p=>p.connected&&p.ready&&!p.reviewingResults)){beginReadyRound(s,d);s.seq++;return true;}
+ if(s.phase==='NEXT_ROUND_COUNTDOWN'&&d.now()>=s.restartAt&&s.players.every(p=>p.connected&&p.ready&&!p.reviewingResults)){beginReadyRound(s,d);s.seq++;return true;}
  if(s.reshuffling){
   const reshuffle=s.reshuffling;
   if(!reshuffle.collected&&d.now()>=reshuffle.moveAt){
@@ -199,61 +257,91 @@ export function tick(s:State,d:Dependencies):boolean{
   }
   if(d.now()>=reshuffle.end){
    s.deck=reshuffle.cards;s.reshuffling=undefined;
-   // Freeze only eligibility deadlines, never the existing card movement timeline.
-   const shift=d.now()-reshuffle.start;
-   if(s.unlockAt>reshuffle.start)s.unlockAt+=shift;
-   if(s.finalEndsAt!==undefined)s.finalEndsAt+=shift;
-   if(s.pendingMatch)continueMatch(s,d);
+   if(s.finalEndsAt!==undefined)s.finalEndsAt+=d.now()-reshuffle.start;
+   while(s.pendingMatch&&!s.paused&&!s.reshuffling){
+    continueMatch(s,d);
+    if(s.pendingMatch)break;
+    s.pendingMatch=s.deferredLate?.shift();
+   }
    if(s.ending&&!s.reshuffling)endRound(s,d);
    changed=true;
   }
  }
  // Also recover an older snapshot with an already-empty deck and recyclable discards.
  if(active(s)&&s.phase!=='INITIAL_PEEK'&&beginReshuffle(s,d))changed=true;
- const initial=s.initialPeek;
- if(s.phase==='INITIAL_PEEK'&&initial){
-  if(initial.stage===0&&d.now()>=initial.revealAt){const delay=d.now()-initial.revealAt;initial.revealAt+=delay;initial.hideAt+=delay;initial.finishAt+=delay;initial.stage=1;s.roundStartsAt=undefined;for(const p of s.players){p.initial=[1,3];p.initialOpen=[1,3];for(const index of p.initial){const card=p.slots[index]?.card;if(card)remember(p,card);}}changed=true;}
-  if(initial.stage===1&&d.now()>=initial.hideAt){initial.stage=2;for(const p of s.players)p.initialOpen=[];changed=true;}
-  if(initial.stage===2&&d.now()>=initial.finishAt){for(const p of s.players){p.hidden=true;p.ready=true;}s.discard.push(supply(s,d)!);movement(s,d,'initial-discard','draw','discard',s.discard.at(-1)!.value);windowOpen(s,d);s.initialPeek=undefined;changed=true;}
+ if(s.phase==='INITIAL_PEEK'){
+  for(const p of s.players){
+   if(!p.initialFlip||d.now()<p.initialFlip.finishAt)continue;
+   p.initialFlip=undefined;p.initialOpen=[];p.hidden=true;p.ready=true;changed=true;
+  }
+  if(s.players.every(p=>p.hidden)){
+   const card=supply(s,d)!;s.discard.push(card);
+   movement(s,d,'initial-discard','draw','discard',{value:card.value,card});
+   windowOpen(s,d);changed=true;
+  }
  }
  const e=s.effects[0];
  if(e?.viewUntil!==undefined&&d.now()>=e.viewUntil){s.effects.shift();changed=true;log(s,'Private peek ended.');}
  const count=s.reveals.length;s.reveals=s.reveals.filter(r=>r.until>d.now());if(count!==s.reveals.length)changed=true;
- autoSkip(s);const previous=s.finalEndsAt;finalDeadline(s,d);if(previous!==s.finalEndsAt)changed=true;
- if(!s.reshuffling&&s.finalEndsAt!==undefined&&d.now()>=s.finalEndsAt&&d.now()>=s.restartAt){endRound(s,d);s.finalEndsAt=undefined;changed=true;}
+ autoSkip(s);if(updateFinalMatchWindow(s,d))changed=true;
  if(changed)s.seq++;return changed;
 }
 export function canCallArchduke(s:State,d:Dependencies,actor:string){
- return !s.reshuffling&&!s.ending&&s.players.length<=MAX_PLAYERS&&!s.paused&&d.now()>=s.restartAt&&s.open&&s.phase==='INTER_TURN'&&!s.caller&&s.lastTurn===actor&&!s.effects.length&&d.now()>=s.visualUntil;
+ return !s.reshuffling&&!s.ending&&s.players.length<=MAX_PLAYERS&&!s.paused&&d.now()>=s.restartAt&&s.open&&s.phase==='INTER_TURN'&&!s.caller&&s.lastTurn===actor&&!s.effects.length;
 }
 export function apply(s:State,d:Dependencies,actor:string,c:Command):Reply{
  const p=player(s,actor);
+ if(p.finishedTable){
+  need(c.game===p.finishedTable.game&&c.round===4,'This action belongs to another match.','STALE');
+  if(c.type==='next')advanceResults(p,true);
+  else if(c.type==='abort'&&actor===s.host)dismissResults(p);
+  else need(false,'Continue from your scores first.','STALE');
+  s.seq++;return {ok:true,code:'OK',message:'Accepted',seq:s.seq};
+ }
  need(!(s.waiting??[]).some(q=>q.id===actor),'A game is in progress.','WAIT');
  need(s.players.length<=MAX_PLAYERS,'This saved room exceeds the six-player limit. Seats are preserved; create a new room to play.','INCOMPATIBLE_ROOM');
  need(c.game===s.game&&c.round===s.round,'This action belongs to an earlier game or round.','STALE');
  const host=()=>need(s.host===actor,'Only the host can do that.');
- const settled=()=>need(!s.effects.length&&d.now()>=s.visualUntil,'Wait for the card effects and movement.','WAIT');
- if(c.type==='abort'){host();if(!roomLobby(s))returnToLobby(s,d);}
+ if(c.type==='abort'){host();if(!roomLobby(s))returnToLobby(s,d,actor);}
  else if(c.type==='resume'){host();need(s.paused,'Game is not paused.');need(s.paused.reason!=='No cards available','Redeal this round to restore the card supply.');need(s.players.every(p=>p.connected),'Wait for all players to reconnect.');resumeRound(s,d);}
  else if(c.type==='redeal'){host();need(s.paused?.reason==='No cards available','Redeal is only available when the card supply is exhausted.');need(s.players.every(p=>p.connected),'All players must be connected.');startRound(s,d,true);}
  else {
   need(!s.reshuffling,'','WAIT');
-  need(!(s.phase==='FINAL_MATCH_WINDOW'&&s.finalEndsAt!==undefined&&d.now()>=s.finalEndsAt&&c.type!=='finish'),'The final matching window has closed.','STALE');need(!s.paused,'Room is paused.','PAUSED');need(d.now()>=s.restartAt,'Restart countdown is running.','WAIT');
+  need(!s.paused,'Room is paused.','PAUSED');need(d.now()>=s.restartAt,'Restart countdown is running.','WAIT');
   switch(c.type){
    case 'ready':need(['LOBBY','NEXT_ROUND_COUNTDOWN','ROUND_RESULTS','GAME_RESULTS'].includes(s.phase),'Cannot change readiness during a round.');need(!p.reviewingResults,'Continue from the results first.');need((!roomLobby(s)&&s.roundStartsAt===undefined)||c.ready,'Readiness is one-way in this lobby or countdown.');p.ready=c.ready;if(c.ready)maybeBeginReadyRound(s,d);break;
    case 'start':host();need(canStartGame(s,d),'Need 2–6 connected, ready players.');{
     const absent=s.players.filter(q=>!q.connected);s.players=s.players.filter(q=>q.connected);s.waiting=[...s.waiting??[],...absent.map(q=>({...q,ready:false}))];
     beginReadyRound(s,d);
    }break;
-   case 'next':need(['ROUND_RESULTS','GAME_RESULTS'].includes(s.phase)||s.phase==='LOBBY'&&s.betweenRounds,'Results are not ready.');if(p.reviewingResults&&!p.viewingLeaderboard){p.viewingLeaderboard=true;break;}if(s.phase==='GAME_RESULTS'){returnToLobby(s,d);break;}p.reviewingResults=false;p.viewingLeaderboard=false;if(['ROUND_RESULTS','GAME_RESULTS'].includes(s.phase)&&s.players.every(q=>!q.reviewingResults))prepareNextRound(s,d);break;
-   case 'peekInitial':need(false,'Initial peeking is automatic.');break;
-   case 'draw':need((s.phase==='INTER_TURN')&&s.open,'Drawing is unavailable.');need(c.window===s.window&&c.turn===s.turn,'Turn or matching window changed.','STALE');need(s.next===actor,'It is another player’s turn.');need(!s.effects.length&&!s.ending,'Resolve the required card effect first.','WAIT');need(c.source==='draw'?s.deck.length>0:s.discard.length>0,'That pile is empty.');{s.open=false;const card=c.source==='draw'?supply(s,d,true)!:s.discard.pop()!;remember(p,card);s.held={id:ident(s),owner:actor,source:c.source,card};s.phase='HOLDING_DRAWN_CARD';s.lastTurn=undefined;movement(s,d,'draw',c.source,`held:${actor}`,card.value,c.source==='draw'?actor:undefined);}break;
-   case 'resolveDraw':need(s.phase==='HOLDING_DRAWN_CARD'&&s.held?.owner===actor,'You are not holding a drawn card.');need(c.turn===s.turn,'Turn changed.','STALE');need(d.now()>=s.visualUntil,'Wait for the draw movement.','WAIT');{const held=s.held;const at=Math.max(d.now(),s.visualUntil);let outgoing=held.card;let from=`held:${actor}`;if(c.target){need(c.target.player===actor,'Replace only your own occupied slot.');const v=slot(s,c.target);outgoing=v.card!;forget(p,outgoing);v.card=held.card;v.rev++;from=endpoint(actor,c.target.slot);movement(s,d,'replace',`held:${actor}`,from,held.card.value,held.source==='draw'?actor:undefined,at);effect(s,actor,outgoing.value);}else {need(held.source==='draw','A discard-pile card must replace a grid card.');forget(p,outgoing);}s.discard.push(outgoing);const underlying=s.discard.at(-2)?.value;s.held=undefined;s.reshufflePending=undefined;movement(s,d,'discard',from,'discard',outgoing.value,undefined,at,underlying);s.lastTurn=actor;s.turn++;if(s.caller){need(s.finalTurns[0]===actor,'Final turn order corrupted.','INTERNAL');s.finalTurns.shift();s.next=s.finalTurns[0]??s.caller;}else s.next=s.players[(s.players.indexOf(p)+1)%s.players.length].id;windowOpen(s,d);autoSkip(s);}break;
+   case 'next':{
+    need(p.reviewingResults&&['ROUND_RESULTS','GAME_RESULTS'].includes(s.phase),'Results are not ready.','STALE');
+    advanceResults(p,s.phase==='GAME_RESULTS');
+    if(!p.reviewingResults){
+     if(s.phase==='GAME_RESULTS')returnToLobby(s,d,actor);
+     else if(s.players.every(q=>!q.reviewingResults))prepareNextRound(s,d);
+    }
+   }break;
+   case 'peekInitial':need(false,'Use Flip to reveal both bottom cards.');break;
+   case 'flipInitial':{
+    need(s.phase==='INITIAL_PEEK'&&!p.initialFlip&&!p.hidden,'You already flipped or the round has moved on.','STALE');
+    const start=d.now();need(start>=s.visualUntil,'Wait for the deal.','EARLY');
+    p.initialFlip={revealAt:start,hideAt:start+2360,finishAt:start+2720};
+    p.initial=[1,3];p.initialOpen=[1,3];
+    for(const index of p.initial)remember(p,p.slots[index].card!);
+   }break;
+   case 'draw':need((s.phase==='INTER_TURN')&&s.open,'Drawing is unavailable.');need(c.window===s.window&&c.turn===s.turn,'Turn or matching window changed.','STALE');need(s.next===actor,'It is another player’s turn.');need(!s.effects.length&&!s.ending,'Resolve the required card effect first.','WAIT');need(d.now()>=s.unlockAt,'Wait for the next draw.','EARLY');need(c.source==='draw'?s.deck.length>0:s.discard.length>0,'That pile is empty.');{s.open=false;const card=c.source==='draw'?supply(s,d,true)!:s.discard.pop()!;remember(p,card);s.held={id:ident(s),owner:actor,source:c.source,card};s.phase='HOLDING_DRAWN_CARD';s.lastTurn=undefined;movement(s,d,'draw',c.source,`held:${actor}`,{card,value:card.value,privateTo:c.source==='draw'?actor:undefined});}break;
+   case 'resolveDraw':need(s.phase==='HOLDING_DRAWN_CARD'&&s.held?.owner===actor,'You are not holding a drawn card.');need(c.turn===s.turn,'Turn changed.','STALE');need(d.now()>=s.visualUntil,'Wait for the draw movement.','WAIT');{const held=s.held;const at=Math.max(d.now(),s.visualUntil);let outgoing=held.card;let from=`held:${actor}`;if(c.target){need(c.target.player===actor,'Replace only your own occupied slot.');const v=slot(s,c.target);outgoing=v.card!;forget(p,outgoing);v.card=held.card;v.rev++;from=endpoint(actor,c.target.slot);movement(s,d,'replace',`held:${actor}`,from,{card:held.card,value:held.card.value,privateTo:held.source==='draw'?actor:undefined,at});effect(s,actor,outgoing.value);}else {need(held.source==='draw','A discard-pile card must replace a grid card.');forget(p,outgoing);}s.discard.push(outgoing);const underlying=s.discard.at(-2)?.value;s.held=undefined;s.reshufflePending=undefined;movement(s,d,'discard',from,'discard',{card:outgoing,value:outgoing.value,at,under:underlying});s.lastTurn=actor;s.turn++;if(s.caller){need(s.finalTurns[0]===actor,'Final turn order corrupted.','INTERNAL');s.finalTurns.shift();s.next=s.finalTurns[0]??s.caller;}else s.next=s.players[(s.players.indexOf(p)+1)%s.players.length].id;windowOpen(s,d,500);autoSkip(s);}break;
    case 'match':{
-    need(active(s)&&s.phase!=='INITIAL_PEEK'&&!s.ending,'Matching is unavailable.');need(c.window===s.window,'This matching window is obsolete.','STALE');need(c.slots.length>0&&new Set(c.slots.map(t=>`${t.player}:${t.slot}`)).size===c.slots.length,'Select distinct cards.');need(c.slots.every(t=>t.player===actor),'Only match your own cards.');c.slots.forEach(t=>slot(s,t));need(!s.pendingMatch,'','WAIT');const late=!matchingOpen(s);
+    need(s.finalEndsAt===undefined||d.now()<s.finalEndsAt,'The final matching window has closed.','STALE');
+    need(active(s)&&s.phase!=='INITIAL_PEEK'&&!s.ending,'Matching is unavailable.');need(c.window===s.window,'This matching window is obsolete.','STALE');need(c.slots.length>0&&new Set(c.slots.map(t=>`${t.player}:${t.slot}`)).size===c.slots.length,'Select distinct cards.');need(c.slots.every(t=>t.player===actor),'Only match your own cards.');c.slots.forEach(t=>{const card=slot(s,t).card!;need(!t.cardId||s.cardTokens?.[card.id]===t.cardId,'The selected card changed.','STALE');});const late=!matchingOpen(s);
     if(late)need(s.phase==='HOLDING_DRAWN_CARD','Matching window closed.','STALE');else need(s.discard.length,'No discard available.');
-    s.pendingMatch={actor,id:c.id,window:c.window,turn:s.turn,attempts:c.slots.map(target=>({target,card:slot(s,target).card!})),slots:[...c.slots],late,results:[]};
-    const batch=s.pendingMatch;continueMatch(s,d);finalDeadline(s,d);s.seq++;
+    const batch:MatchBatch={actor,id:c.id,window:c.window,turn:s.turn,attempts:c.slots.map(target=>{const card=slot(s,target).card!;return {target,card,cardId:cardToken(s,card)};}),slots:[...c.slots],late,results:[]};
+    if(s.pendingMatch){
+     need(late&&s.reshufflePending,'Waiting for card supply.','WAIT');
+     (s.deferredLate??=[]).push(batch);s.seq++;return matchReply(s,[],true);
+    }
+    s.pendingMatch=batch;continueMatch(s,d);updateFinalMatchWindow(s,d);s.seq++;
     return matchReply(s,batch.results,!!s.pendingMatch);}
 
    case 'effect':{
@@ -272,7 +360,7 @@ export function apply(s:State,d:Dependencies,actor:string,c:Command):Reply{
       matchKnown(s,d,p,targets[0],slots[0]);log(s,`${p.name} matched a known card while choosing a Swap target.`);
      }else{
       if(e.targets?.length)need(e.targets[0].player===targets[0].player&&e.targets[0].slot===targets[0].slot&&e.targets[0].rev===targets[0].rev,'The first Swap target changed.','STALE');
-      need(targets[0].player!==targets[1].player,'Swap between two different players.');const owners=targets.map(t=>player(s,t.player));const cards=slots.map(v=>v.card!);forget(owners[0],cards[0]);forget(owners[1],cards[1]);[slots[0].card,slots[1].card]=[cards[1],cards[0]];slots.forEach(v=>v.rev++);movement(s,d,'swap',endpoint(targets[0].player,targets[0].slot),endpoint(targets[1].player,targets[1].slot));s.effects.shift();log(s,`${p.name} swapped the selected cards.`);
+      need(targets[0].player!==targets[1].player,'Swap between two different players.');const owners=targets.map(t=>player(s,t.player));const cards=slots.map(v=>v.card!);forget(owners[0],cards[0]);forget(owners[1],cards[1]);[slots[0].card,slots[1].card]=[cards[1],cards[0]];slots.forEach(v=>v.rev++);movement(s,d,'swap',endpoint(targets[0].player,targets[0].slot),endpoint(targets[1].player,targets[1].slot),{card:cards[0],returnCard:cards[1]});s.effects.shift();log(s,`${p.name} swapped the selected cards.`);
      }
     }else{
      const targets=c.targets??[];need(targets.length===1,'Choose the required target.');need(targets[0].player!==s.caller,'The Archduke caller is immune.');const selected=slot(s,targets[0]);
@@ -281,34 +369,49 @@ export function apply(s:State,d:Dependencies,actor:string,c:Command):Reply{
     }
     autoSkip(s);break;}
    case 'done':{const e=s.effects[0];need(e&&e.id===c.effect&&e.actor===actor&&e.viewUntil!==undefined,'No active private peek.');s.effects.shift();autoSkip(s);break;}
-   case 'call':need(canCallArchduke(s,d,actor),'Only the player who just finished a turn can call.');need(c.window===s.window&&c.turn===s.turn,'Turn changed.','STALE');settled();s.caller=actor;s.movements.push({id:ident(s),kind:'call',from:'archduke',to:'table',start:d.now(),end:d.now()+1350});s.finalTurns=Array.from({length:s.players.length-1},(_,i)=>s.players[(s.players.indexOf(p)+i+1)%s.players.length].id);log(s,`${p.name} called Archduke. Everyone else has one final turn.`);break;
-   case 'finish':need(s.phase==='FINAL_MATCH_WINDOW'&&s.caller===actor&&s.open,'Only the caller may finish the final matching window.');need(c.window===s.window,'Matching window changed.','STALE');settled();need(s.finalEndsAt!==undefined&&d.now()>=s.finalEndsAt,'Wait for the three-second final matching opportunity.','EARLY');endRound(s,d);break;
+   case 'call':need(canCallArchduke(s,d,actor),'Only the player who just finished a turn can call.');need(c.window===s.window&&c.turn===s.turn,'Turn changed.','STALE');s.caller=actor;s.movements.push({id:ident(s),kind:'call',from:'archduke',to:'table',start:d.now(),end:d.now()+1350});s.finalTurns=Array.from({length:s.players.length-1},(_,i)=>s.players[(s.players.indexOf(p)+i+1)%s.players.length].id);log(s,`${p.name} called Archduke. Everyone else has one final turn.`);break;
+   case 'finish':need(false,'The round is scored automatically.','STALE');break;
    case 'pause':host();need(active(s),'No active round.');pause(s,d,'Host paused the round');break;
   }
  }
  if(active(s)&&s.phase!=='INITIAL_PEEK'){beginReshuffle(s,d);if(s.pendingMatch&&!s.held&&!s.deck.length&&!s.reshuffling)blockSupply(s,d);}
- finalDeadline(s,d);s.seq++;return {ok:true,code:'OK',message:'Accepted',seq:s.seq};
+ updateFinalMatchWindow(s,d);s.seq++;return {ok:true,code:'OK',message:'Accepted',seq:s.seq};
 }
 export function project(s:State,d:Dependencies,you:string,persistence:'memory'|'sqlite'='memory'):View{
  const waiting=(s.waiting??[]).some(p=>p.id===you);
  if(roomLobby(s)||waiting){
   const participants=[...s.players,...s.waiting??[]];
-  return {room:s.room,code:s.code,invite:s.invite,you,host:s.host,game:s.game,round:waiting?s.round:0,seq:s.seq,phase:'LOBBY',serverNow:d.now(),
+  const lobbyView:View={room:s.room,code:s.code,invite:s.invite,you,host:s.host,game:s.game,round:waiting?s.round:0,seq:s.seq,phase:'LOBBY',serverNow:d.now(),
    lobby:{inProgress:waiting,canStart:!waiting&&canStartGame(s,d),players:participants.map(p=>({id:p.id,name:p.name,connected:p.connected,ready:!waiting&&p.connected&&p.ready}))},
    players:participants.map(p=>({id:p.id,name:p.name,connected:p.connected,ready:!waiting&&p.connected&&p.ready,peeked:false,columns:2,slots:[]})),
    next:'',turn:0,window:'',open:false,unlockAt:0,visualUntil:0,restartAt:0,drawCount:0,discardCount:0,effects:[],finalTurns:[],movements:[],activity:[],history:[],winners:[],canCallArchduke:false,acks:Object.fromEntries(Object.entries(s.acks[you]??{}).slice(-32)),...(participants.length>MAX_PLAYERS?{incompatible:'This saved room exceeds the six-player limit. Seats are preserved; create a new room to play.'}:{}),persistence};
+  const reviewer=participants.find(p=>p.id===you);
+  if(!reviewer?.finishedTable)return lobbyView;
+  const table=reviewer.finishedTable;
+  return {...lobbyView,...table,lobby:undefined,round:4,phase:'GAME_RESULTS',viewingFinalScores:reviewer.viewingFinalScores,
+   players:table.players.map(row=>row.id===you?{...row,reviewingResults:true,viewingLeaderboard:reviewer.viewingLeaderboard}:row)};
  }
- const now=s.paused?.since??d.now();const scoring=['ROUND_RESULTS','GAME_RESULTS'].includes(s.phase);
- return {room:s.room,code:s.code,invite:s.invite,you,host:s.host,game:s.game,round:s.round,seq:s.seq,phase:s.phase,serverNow:d.now(),initialPeek:s.phase==='INITIAL_PEEK'&&s.initialPeek?{revealAt:s.initialPeek.revealAt,hideAt:s.initialPeek.hideAt,finishAt:s.initialPeek.finishAt}:undefined,
- players:s.players.map(p=>({id:p.id,name:p.name,connected:p.connected,ready:p.ready,reviewingResults:p.reviewingResults,viewingLeaderboard:p.viewingLeaderboard,peeked:p.hidden,columns:p.columns??Math.max(2,Math.ceil(p.slots.length/2)),...(p.id===you&&s.phase==='INITIAL_PEEK'?{initialViewed:p.initial??[],initialOpen:p.initialOpen??[]}:{}),slots:p.slots.map((v,index)=>{
+ const now=s.paused?.since??d.now();
+ const recent=s.movements.filter(m=>travelEnd(m)>now-500);
+ // Only public discard faces needed behind incoming cards are sent, top first.
+ const incoming=new Set(recent.filter(m=>m.to==='discard').map(m=>m.cardId).filter(Boolean));
+ const discardLayers:NonNullable<View['discardLayers']>=[];
+ for(let i=s.discard.length-1;i>=0;i--){
+  const card=s.discard[i],cardId=s.cardTokens?.[card.id];
+  discardLayers.push({cardId,value:card.value});
+  if(!cardId||!incoming.has(cardId))break;
+ }
+ const scoring=['ROUND_RESULTS','GAME_RESULTS'].includes(s.phase);
+ return {room:s.room,code:s.code,invite:s.invite,you,host:s.host,game:s.game,round:s.round,seq:s.seq,phase:s.phase,serverNow:d.now(),viewingFinalScores:player(s,you).viewingFinalScores,manualInitialFlip:s.phase==='INITIAL_PEEK'||undefined,initialPeek:s.phase==='INITIAL_PEEK'?player(s,you).initialFlip:undefined,
+ players:s.players.map(p=>({id:p.id,name:p.name,connected:p.connected,ready:p.ready,reviewingResults:p.reviewingResults,viewingLeaderboard:p.viewingLeaderboard,peeked:p.hidden,columns:p.columns??Math.max(2,Math.ceil(p.slots.length/2)),...(p.id===you&&s.phase==='INITIAL_PEEK'?{initialViewed:p.initial??[],initialOpen:p.initialFlip&&now<p.initialFlip.hideAt?p.initialOpen??[]:[]}:{}),slots:p.slots.map((v,index)=>{
  let value:number|undefined;if(v.card){if(scoring)value=v.card.value;
- else if(p.id===you&&s.phase==='INITIAL_PEEK'&&s.initialPeek&&s.initialPeek.stage>0&&now>=s.initialPeek.revealAt&&now<s.initialPeek.finishAt&&[1,3].includes(index))value=v.card.value;
+ else if(p.id===you&&s.phase==='INITIAL_PEEK'&&p.initialFlip&&now>=p.initialFlip.revealAt&&now<p.initialFlip.finishAt&&[1,3].includes(index))value=v.card.value;
  else if(s.reveals.some(r=>r.target.player===p.id&&r.target.slot===index&&r.target.rev===v.rev&&r.until>now))value=v.card.value;
  else {const e=s.effects[0];if(e?.actor===you&&e.viewUntil!==undefined&&e.viewUntil>now&&e.target?.player===p.id&&e.target.slot===index&&e.target.rev===v.rev)value=e.value;}}
  return {index,rev:v.rev,row:v.row??index%2,column:v.column??Math.floor(index/2),occupied:!!v.card,...(v.card&&s.cardTokens?.[v.card.id]?{cardId:s.cardTokens[v.card.id]}:{}),...(value===undefined?{}:{value})};})})),
  next:s.next,turn:s.turn,window:s.window,open:matchingOpen(s),unlockAt:s.unlockAt,visualUntil:s.visualUntil,restartAt:s.restartAt,finalEndsAt:s.finalEndsAt,betweenRounds:s.betweenRounds,roundStartsAt:s.roundStartsAt,
- reshufflePending:s.reshufflePending,reshuffling:s.reshuffling?{id:s.reshuffling.id,start:s.reshuffling.start,moveAt:s.reshuffling.moveAt,end:s.reshuffling.end,count:s.reshuffling.count}:undefined,drawCount:s.deck.length,discardCount:s.discard.length,discard:s.discard.at(-1)?.value,
- held:s.held?{id:s.held.id,owner:s.held.owner,source:s.held.source,...((s.held.owner===you||s.held.source==='discard')?{value:s.held.card.value}:{})}:undefined,
+ reshufflePending:s.reshufflePending,reshuffling:s.reshuffling?{id:s.reshuffling.id,start:s.reshuffling.start,moveAt:s.reshuffling.moveAt,end:s.reshuffling.end,count:s.reshuffling.count}:undefined,drawCount:s.deck.length,discardCount:s.discard.length,discard:s.discard.at(-1)?.value,discardLayers,
+ held:s.held?{id:s.held.id,cardId:s.cardTokens?.[s.held.card.id],owner:s.held.owner,source:s.held.source,...((s.held.owner===you||s.held.source==='discard')?{value:s.held.card.value}:{})}:undefined,
  effects:s.effects.map(e=>({id:e.id,actor:e.actor,kind:e.kind,viewUntil:e.viewUntil,target:e.target,...(e.actor===you&&e.peek?{peek:e.peek}:{}),...(e.actor===you&&e.targets?{targets:e.targets}:{})})),caller:s.caller,finalTurns:s.finalTurns,
- invalidMatches:(s.invalidMatches??[]).filter(e=>e.end>d.now()-1000),paused:s.paused,movements:s.movements.filter(m=>m.end>now-500).map(({privateTo,value,...m})=>({...m,...(value!==undefined&&(!privateTo||privateTo===you)?{value}:{})})),activity:s.activity,history:s.history,winners:s.winners,canCallArchduke:canCallArchduke(s,d,you),...(s.players.length>MAX_PLAYERS?{incompatible:'This saved room exceeds the six-player limit. Seats are preserved; create a new room to play.'}:{}),lastTurn:s.lastTurn,acks:Object.fromEntries(Object.entries(s.acks[you]??{}).slice(-32)),persistence};
+ invalidMatches:(s.invalidMatches??[]).filter(e=>e.end>now-1000),paused:s.paused,movements:recent.map(({privateTo,value,...m})=>({...m,...(value!==undefined&&(!privateTo||privateTo===you)?{value}:{})})),activity:s.activity,history:s.history,winners:s.winners,canCallArchduke:canCallArchduke(s,d,you),...(s.players.length>MAX_PLAYERS?{incompatible:'This saved room exceeds the six-player limit. Seats are preserved; create a new room to play.'}:{}),lastTurn:s.lastTurn,acks:Object.fromEntries(Object.entries(s.acks[you]??{}).slice(-32)),persistence};
 }

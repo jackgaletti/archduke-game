@@ -71,9 +71,57 @@ describe('serialized draw-versus-match race',()=>{
   const before=structuredClone(f.s());expect(await a()).toEqual(matchReply);expect(await b()).toEqual(first==='match'?replies[1]:replies[0]);expect(f.s()).toEqual(before);
   expect(frames.every(frame=>frame.every(v=>v.seq===frame[0].seq&&v.window===frame[0].window&&v.turn===frame[0].turn&&v.game===frame[0].game&&v.room===frame[0].room))).toBe(true);expect(frames.slice(0,2).map(frame=>frame[0].seq)).toEqual(replies.map(r=>r.seq));assertCards(f.s());
  });
- for(const source of ['draw','discard'])it(`ordinary discard allows matching and calling throughout the 500ms ${source} delay`,async()=>{
-  const f=await fixture();await f.playing();await f.send(1,f.draw());await f.advance(f.s().visualUntil-f.d.now());await f.send(1,{type:'resolveDraw',turn:f.s().turn});const time=f.d.now();expect(f.s().visualUntil).toBeGreaterThan(time);expect(f.s().unlockAt).toBe(time+500);expect(f.v(1).canCallArchduke).toBe(true);expect((await f.send(1,{type:'call',window:f.s().window,turn:f.s().turn})).ok).toBe(true);
-  const failed=await f.send(0,{type:'match',window:f.s().window,slots:[f.target(0,2)]});expect(failed.code).toBe('PENALTY');expect(f.d.now()).toBe(time);await f.advance(499);expect((await f.send(0,f.draw(source))).code).toBe('EARLY');expect(f.s().open).toBe(true);await f.advance(1);expect((await f.send(0,f.draw(source))).ok).toBe(true);expect(f.s().invalidMatches).toHaveLength(1);assertCards(f.s());
+ for(const mobile of [false,true])for(const source of ['draw','discard'])it(`enforces the next ${mobile?'mobile':'desktop'} player's post-landing wait for the ${source} pile`,async()=>{
+  const f=await fixture();await f.playing();
+  await f.rooms.connect(f.room,f.ids[0],f.ids[0],{mobileDevice:mobile,reportsDiscardLanding:false});
+  await f.rooms.connect(f.room,f.ids[1],f.ids[1],{mobileDevice:!mobile,reportsDiscardLanding:false});
+  await f.send(1,f.draw());await f.advance(f.s().visualUntil-f.d.now());
+  await f.send(1,{type:'resolveDraw',turn:f.s().turn});
+  const landedAt=f.d.now()+f.d.motion+120,wait=mobile?1500:1000;
+  expect(f.v().unlockAt).toBe(landedAt+wait);
+  expect((await f.send(1,{type:'call',window:f.s().window,turn:f.s().turn})).ok).toBe(true);
+  expect((await f.send(0,{type:'match',window:f.s().window,slots:[f.target(0,2)]})).code).toBe('PENALTY');
+  await f.advance(landedAt+wait-1-f.d.now());
+  expect((await f.send(0,f.draw(source))).code).toBe('EARLY');expect(f.s().open).toBe(true);
+  await f.advance(1);expect((await f.send(0,f.draw(source))).ok).toBe(true);assertCards(f.s());
+ });
+ for(const mobile of [false,true])it(`requires the incoming player's landing confirmation even after the scheduled ${mobile?'mobile':'desktop'} wait expires`,async()=>{
+  const f=await fixture();await f.playing();
+  await f.rooms.connect(f.room,f.ids[0],f.ids[0],{mobileDevice:mobile,reportsDiscardLanding:true});
+  await f.send(1,f.draw());await f.advance(f.d.motion);await f.send(1,{type:'resolveDraw',turn:f.s().turn});
+  const movement=f.v(0).pendingDiscardLanding!;
+  expect(movement).toBe(f.s().movements.at(-1)!.id);expect(f.v(1).pendingDiscardLanding).toBeUndefined();
+  await f.advance(3000);
+  for(const source of ['draw','discard'])expect((await f.send(0,f.draw(source))).code).toBe('EARLY');
+  expect((await f.send(1,{type:'discardLanded',movement})).ok).toBe(false);
+  expect((await f.send(0,{type:'discardLanded',movement:'old-flight'})).ok).toBe(false);
+  expect((await f.send(0,{type:'discardLanded',movement})).ok).toBe(true);
+  const deadline=f.d.now()+(mobile?1500:1000);expect(f.v().unlockAt).toBe(deadline);
+  await f.advance(deadline-f.d.now()-1);
+  expect((await f.send(0,{type:'discardLanded',movement})).ok).toBe(false);
+  for(const source of ['draw','discard'])expect((await f.send(0,f.draw(source))).code).toBe('EARLY');
+  await f.advance(1);expect((await f.send(0,f.draw('discard'))).ok).toBe(true);
+ });
+ it('keeps the scheduled minimum for an early landing confirmation',async()=>{
+  const f=await fixture();await f.playing();await f.rooms.connect(f.room,f.ids[0],f.ids[0],{mobileDevice:true,reportsDiscardLanding:true});
+  await f.send(1,f.draw());await f.advance(f.d.motion);await f.send(1,{type:'resolveDraw',turn:f.s().turn});
+  const earliest=f.d.now()+f.d.motion+120+1500;
+  expect((await f.send(0,{type:'discardLanded',movement:f.v().pendingDiscardLanding})).ok).toBe(true);
+  expect(f.v().unlockAt).toBe(earliest);
+  await f.advance(earliest-f.d.now()-1);expect((await f.send(0,f.draw())).code).toBe('EARLY');
+  await f.advance(1);expect((await f.send(0,f.draw())).ok).toBe(true);
+ });
+ it('times a replacement from the outgoing card’s queued landing and rebases it on reconnect',async()=>{
+  const f=await fixture();await f.playing();await f.send(1,f.draw('discard'));
+  const target=f.target(1);await f.send(1,{type:'match',window:f.s().window,slots:[target]});
+  await f.advance(f.d.motion);expect((await f.send(1,{type:'resolveDraw',turn:f.s().turn,target})).ok).toBe(true);
+  const discard=f.s().movements.at(-1)!;
+  expect(discard.travelAt).toBeGreaterThan(discard.start);
+  const landedAt=discard.travelAt!+f.d.motion+120;
+  expect(f.v().unlockAt).toBe(landedAt+1000);
+  await f.rooms.disconnect(f.room,f.ids[0],f.ids[0]);await f.advance(3000);
+  await f.rooms.connect(f.room,f.ids[0],f.ids[0],{mobileDevice:true,reportsDiscardLanding:false});
+  expect(f.v().unlockAt).toBe(landedAt+1500+3000+f.d.restart);
  });
  it('restores the call during the remaining draw delay after a reconnect countdown',async()=>{
   const f=await fixture();await f.playing();

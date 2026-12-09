@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import type { Command, Target, View, InvalidMatch } from '../shared/protocol';
 import { relativePlayers, playLayout, handGeometry, rowStep } from './table-layout';
 import { CardFace, CardMotion, useCardTravel } from './card-motion';
@@ -9,6 +9,7 @@ import { OpponentPeekOverlay, type PeekHandle } from './opponent-peek';
 import { opponentPeek } from './opponent-peek-layout';
 import { GiveTarget } from './give-target';
 import { SeatName } from './SeatName';
+import { isSpaceShortcut } from './space-shortcut';
 import { InitialFace } from './initial-face';
 import artwork from '../shared/artwork.json';
 import { isRoomCode } from '../shared/room-code';
@@ -39,9 +40,20 @@ export function GameTable({v,now,connected,taken,pending,loaded,error,clearError
  const host=v.host===v.you;const effect=v.effects[0];const ownEffect=effect?.actor===v.you;const selected=ownEffect&&effect.kind===11?effect.targets??[]:[];const held=v.held?.owner===v.you;
  const paused=!!v.paused||!connected||taken||!!v.incompatible;const unavailable=paused||!!v.reshuffling||now<v.restartAt;const blocked=unavailable||pending;const settled=now>=v.visualUntil;
  useEffect(()=>{if(blocked||!ownEffect||effect?.kind!==1)setGiveHover(undefined);},[blocked,ownEffect,effect?.kind]);
- const canDraw=!blocked&&!v.effects.length&&now>=v.unlockAt&&now>=v.restartAt&&v.phase==='INTER_TURN'&&v.open&&v.next===v.you;
+ const canDraw=!blocked&&!v.pendingDiscardLanding&&!v.effects.length&&now>=v.unlockAt&&now>=v.restartAt&&v.phase==='INTER_TURN'&&v.open&&v.next===v.you;
  const visualNow=v.paused?.since??Math.max(now,v.restartAt);
  const {flights,onLanding,traveling,ready,movements}=useCardTravel(v.movements,visualNow,`${v.room}:${v.game}:${v.round}`);
+ const landing=v.pendingDiscardLanding;
+ const landed=landing&&!paused&&!traveling.some(m=>m.id===landing);
+ const reportLanding=useEffectEvent((movement:string)=>{
+  if(document.visibilityState==='visible')send({type:'discardLanded',movement});
+ });
+ useEffect(()=>{
+  if(!landing||!landed)return;
+  reportLanding(landing);
+  const retry=setInterval(()=>reportLanding(landing),1000);
+  return ()=>clearInterval(retry);
+ },[landing,landed]);
  const {inFlight,discard:visibleDiscard}=cardDestinations(v,movements,traveling);
  const reduced=matchMedia('(prefers-reduced-motion: reduce)').matches;
  const displayedDiscard=lobby?undefined:v.discard;
@@ -77,16 +89,21 @@ export function GameTable({v,now,connected,taken,pending,loaded,error,clearError
   const flip=progressButton.current;
   if(canFlip&&flip&&flip.getBoundingClientRect().bottom>innerHeight)flip.scrollIntoView({block:'nearest',inline:'nearest',behavior:'instant'});
  },[canFlip,size.width,size.height]);
+ const hideOpeningCards=useEffectEvent(()=>{
+  const flip=v.initialPeek;
+  if(!flip)return false;
+  if(!blocked&&now<flip.hideAt)send({type:'hideInitial'});
+  return true;
+ });
  useEffect(()=>{
   const restoreFocusRing=()=>surface.current?.removeAttribute('data-space-progress');
   function shortcut(e:KeyboardEvent){
    if(e.key==='Tab')restoreFocusRing();
-   if(e.code!=='Space'||e.defaultPrevented||e.altKey||e.ctrlKey||e.metaKey||e.shiftKey||
-    (e.target instanceof Element&&e.target.closest('input,textarea,select,[contenteditable=true]')))return;
-   if(e.repeat){e.preventDefault();return;}
+   if(!isSpaceShortcut(e))return;
    const modal=document.querySelector('dialog[open]');
    const step=progressButton.current;
    if(modal&&(!step||!modal.contains(step)))return;
+   if(!modal&&hideOpeningCards()){e.preventDefault();return;}
    const button=step??callButton.current;
    if(!button||(!step&&button.disabled&&e.target instanceof Element&&e.target.closest('button:not(.card):not(.archduke-button)')))return;
    e.preventDefault();

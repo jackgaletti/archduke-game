@@ -1,7 +1,7 @@
 import { randomBytes, randomInt, createHash } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
-import { apply, connection, pause, project, tick, roomLobby, shiftInitialFlips } from '../engine/engine.js';
-import { assertCards, createState, newPlayer, RuleError, need, type Dependencies } from '../engine/model.js';
+import { apply, connection, pause, project, tick, roomLobby, shiftInitialFlips, discardDrawDeadline } from '../engine/engine.js';
+import { assertCards, createState, newPlayer, RuleError, need, type Dependencies, type SeatClient } from '../engine/model.js';
 import { MAX_PLAYERS, commandSchema, type Command, type Reply, type View } from '../shared/protocol.js';
 import type { RecordData, Store } from './store.js';
 import type { Config } from './config.js';
@@ -41,7 +41,12 @@ export class Rooms {
    s.initialPeek=undefined;shiftInitialFlips(s,delta);
    if(s.finalEndsAt!==undefined)s.finalEndsAt+=delta;
    s.restartAt=0;
-   for(const m of s.movements){m.start+=delta;m.end+=delta;}
+   for(const m of s.movements){m.start+=delta;m.end+=delta;if(m.travelAt!==undefined)m.travelAt+=delta;}
+   // Older rooms timed the next draw from the discard command.
+   if(s.phase==='INTER_TURN'&&s.lastTurn){
+    const discard=s.movements.findLast(m=>m.kind==='discard');
+    if(discard)s.unlockAt=Math.max(s.unlockAt,discardDrawDeadline(s,discard));
+   }
    for(const r of s.reveals)r.until+=delta;
    for(const e of s.effects)if(e.viewUntil!==undefined)e.viewUntil+=delta;
    s.players.forEach(p=>{p.connected=false;if(roomLobby(s)){p.ready=false;p.rejoinUntil=this.deps.now()+this.deps.grace;}});s.waiting.forEach(p=>p.connected=false);s.paused=undefined;
@@ -114,7 +119,7 @@ export class Rooms {
    (d.state.acks[seat]??={})[c.id]=reply;return reply;
   });}catch(e){return {ok:false,code:e instanceof RuleError?e.code:'PERSISTENCE',message:e instanceof RuleError?e.message:'Unable to commit the action. Please reconnect and check its status.',seq:room.data.state.seq};}
  }
- async connect(room:Room,seat:string,socket:string){await this.transaction(room,d=>{connection(d.state,this.deps,seat,true);});room.controllers.set(seat,socket);room.pendingDisconnects.delete(seat);}
+ async connect(room:Room,seat:string,socket:string,client?:SeatClient){await this.transaction(room,d=>{connection(d.state,this.deps,seat,true,client);});room.controllers.set(seat,socket);room.pendingDisconnects.delete(seat);}
  async disconnect(room:Room,seat:string,socket:string){
   if(room.controllers.get(seat)!==socket)return;
   room.pendingDisconnects.set(seat,socket);

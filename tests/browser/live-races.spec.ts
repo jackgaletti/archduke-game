@@ -61,7 +61,8 @@ test('both seats can match during the final 3–2–1 countdown with no turn pla
   await drawAndDiscard(guest);
   await guest.getByRole('button',{name:'ARCHDUKE!',exact:true}).click();
   await expect.poll(()=>state(page).caller).toBe(state(guest).you);
-  await f.advance(500);await drawAndDiscard(page);
+  await f.advance(620);await expect.poll(()=>state(page).pendingDiscardLanding).toBeUndefined();
+  await f.advance(1000);await drawAndDiscard(page);
   const deadline=state(page).finalEndsAt!;
   expect(deadline).toBe(state(page).visualUntil+3000);
   await f.advance(500);

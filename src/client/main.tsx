@@ -55,7 +55,8 @@ function App(){
  useEffect(()=>{const t=setInterval(()=>setNow(Date.now()+offset.current),50);return()=>clearInterval(t);},[]);
  useEffect(()=>{
   if(!room)return;setTaken(false);setError('');let cancelled=false,settleSnapshot=true;
-  const s=io({autoConnect:false,transports:['websocket'],auth:{room},reconnection:true});socket.current=s;
+  const touchMac=/Mac/i.test(navigator.platform)&&navigator.maxTouchPoints>1;
+  const s=io({autoConnect:false,transports:['websocket'],auth:{room,touchMac,reportsDiscardLanding:true},reconnection:true});socket.current=s;
   const clock=()=>{if(!s.connected)return;const start=Date.now();s.timeout(3000).emit('pingClock',{},(err:Error|null,data:{now:number})=>{if(!err){const end=Date.now();offset.current=data.now-(start+end)/2;}});};
   s.on('connect',()=>{settleSnapshot=true;clock();for(const id of outstanding.current)s.emit('actionStatus',id,(r:Reply|null)=>{if(!r)setError('An earlier action was not committed. Check the table before trying again.');outstanding.current.delete(id);});setPending(0);actionLock.current=false;});
   s.on('state',(state:View)=>{
@@ -112,11 +113,15 @@ function App(){
   }catch(e){leaving.current=false;actionLock.current=false;setPending(n=>Math.max(0,n-1));setError((e as Error).message);}
  }
  function send(action:Action){
-  const exclusive=action.type!=='match';
+  const exclusive=action.type!=='match'&&action.type!=='discardLanded';
   if(exclusive&&actionLock.current)return;
   const s=socket.current,state=v;
   if(!connected||!s?.connected||!state||taken)return;
   const command={...action,id:crypto.randomUUID(),game:state.game,round:state.round};
+  if(action.type==='discardLanded'){
+   // The next snapshot confirms receipt. The table retries while this flight is pending.
+   s.timeout(3000).volatile.emit('command',command,()=>{});return;
+  }
   if(exclusive){actionLock.current=command.id;setPending(n=>n+1);}
   outstanding.current.add(command.id);
   setError('');

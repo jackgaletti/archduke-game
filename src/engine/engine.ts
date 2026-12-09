@@ -1,8 +1,8 @@
 import { travelEnd } from '../shared/card-travel.js';
 import { normalizeRows, reflowAfterRemoval, addToHand } from './hand.js';
 import { MAX_PLAYERS, playerCountSchema } from '../shared/protocol.js';
-import type { Command, Target, Reply, View, Result } from '../shared/protocol.js';
-import { type State, type Dependencies, type Card, type Player, type Slot, type MatchBatch, need, deck, shuffle, matches, occupied, sum, newPlayer, createState } from './model.js';
+import type { Command, Target, Reply, View, Result, Movement } from '../shared/protocol.js';
+import { type State, type Dependencies, type Card, type Player, type SeatClient, type Slot, type MatchBatch, need, deck, shuffle, matches, occupied, sum, newPlayer, createState } from './model.js';
 const active=(s:State)=>!['LOBBY','NEXT_ROUND_COUNTDOWN','ROUND_RESULTS','GAME_RESULTS'].includes(s.phase);
 const player=(s:State,id:string)=>{const p=[...s.players,...s.waiting??[]].find(p=>p.id===id);need(p,'Unknown seat');return p;};
 const endpoint=(p:string,i:number)=>`${p}:${i}`;
@@ -22,13 +22,14 @@ function readyToMove(s:State,cardId:string){
 type TravelOptions={value?:number;privateTo?:string;at?:number;under?:number;card?:Card;returnCard?:Card};
 function movement(s:State,d:Dependencies,kind:string,from:string,to:string,{value,privateTo,at,under,card,returnCard}:TravelOptions={}){
  const now=d.now(),start=at??Math.max(now,s.visualUntil),end=start+d.motion;
- // Rule deadlines retain their original timing. Only the visual track can
- // overlap independent moves or wait for the previous leg of the same card.
+ // Independent moves may overlap. Each card waits for its previous leg to land.
  const cardId=card&&cardToken(s,card),returnCardId=returnCard&&cardToken(s,returnCard);
  const travelAt=Math.max(at??now,cardId?readyToMove(s,cardId):0,returnCardId?readyToMove(s,returnCardId):0);
  s.movements=s.movements.filter(m=>travelEnd(m)>d.now()-1000);
- s.movements.push({id:ident(s),kind,from,to,start,end,cardId,returnCardId,...(travelAt!==start?{travelAt}:{}),...(privateTo?{privateTo}:{}),...(value===undefined?{}:{value}),...(under===undefined?{}:{under})});
+ const move={id:ident(s),kind,from,to,start,end,cardId,returnCardId,...(travelAt!==start?{travelAt}:{}),...(privateTo?{privateTo}:{}),...(value===undefined?{}:{value}),...(under===undefined?{}:{under})};
+ s.movements.push(move);
  s.visualUntil=Math.max(s.visualUntil,end);
+ return move;
 }
 // A separate supply barrier: the current phase, held card and movement timeline stay intact.
 function beginReshuffle(s:State,d:Dependencies,departure=false){
@@ -99,12 +100,18 @@ function autoSkip(s:State){
   if(possible)break;s.effects.shift();log(s,`${player(s,e.actor).name}'s effect skipped: no legal target or card supply.`);
  }
 }
-function windowOpen(s:State,d:Dependencies,drawDelay=0){s.window=ident(s);s.open=true;s.phase=s.caller&&!s.finalTurns.length?'FINAL_MATCH_WINDOW':'INTER_TURN';s.unlockAt=d.now()+drawDelay;}
+const drawWait=(p:Player)=>p.client?.mobileDevice?1500:1000;
+export function discardDrawDeadline(s:State,discard:Movement){return travelEnd(discard)+drawWait(player(s,s.next));}
+function windowOpen(s:State,d:Dependencies,discard?:Movement){
+ s.window=ident(s);s.open=true;s.phase=s.caller&&!s.finalTurns.length?'FINAL_MATCH_WINDOW':'INTER_TURN';
+ s.unlockAt=discard?discardDrawDeadline(s,discard):d.now();
+ s.pendingDiscardLanding=discard&&s.phase==='INTER_TURN'&&player(s,s.next).client?.reportsDiscardLanding?discard.id:undefined;
+}
 function matchingOpen(s:State){return s.open||(s.effects.length>0&&['INTER_TURN','FINAL_MATCH_WINDOW'].includes(s.phase));}
 export function startRound(s:State,d:Dependencies,redeal=false){
  const starter=(redeal?s.round===1:s.round===0)?s.players[d.randomInt(s.players.length)].id:s.history.at(-1)!.at(-1)!.player;
  if(!redeal)s.round++;
- s.roundStartsAt=undefined;
+ s.roundStartsAt=undefined;s.pendingDiscardLanding=undefined;
  s.invalidMatches=[];s.cardTokens={};
  s.reshufflePending=undefined;s.reshuffling=undefined;s.pendingMatch=undefined;s.deferredLate=undefined;s.ranking=undefined;
  s.deck=shuffle(deck(),d.randomInt);s.discard=[];s.held=undefined;s.effects=[];s.caller=undefined;s.finalTurns=[];s.lastTurn=undefined;s.open=false;s.window='';s.incorrectApplied=false;s.ending=false;s.paused=undefined;s.reveals=[];s.movements=[];s.next=starter;s.turn=0;s.visualUntil=d.now();s.unlockAt=d.now();s.restartAt=0;s.phase='INITIAL_PEEK';s.finalEndsAt=undefined;s.betweenRounds=false;
@@ -137,7 +144,7 @@ function finishedTable(s:State,d:Dependencies,viewer:string){
 function returnToLobby(s:State,d:Dependencies,actor:string){
  const completed=s.phase==='GAME_RESULTS'?finishedTable(s,d,actor):undefined;
  const participants=[...s.players,...s.waiting??[]].map(p=>{
-  const seat={...newPlayer(p.id,p.name),connected:p.connected,rejoinUntil:p.connected?undefined:d.now()+d.grace};
+  const seat={...newPlayer(p.id,p.name),client:p.client,connected:p.connected,rejoinUntil:p.connected?undefined:d.now()+d.grace};
   const table=p.finishedTable??(p.id!==actor&&p.reviewingResults?completed:undefined);
   if(table){seat.finishedTable=table;seat.reviewingResults=true;seat.viewingLeaderboard=p.viewingLeaderboard;seat.viewingFinalScores=p.viewingFinalScores;}
   return seat;
@@ -207,8 +214,15 @@ function endRound(s:State,d:Dependencies){
  if(s.round===4){const totals=s.players.map(p=>({id:p.id,total:s.history.reduce((n,r)=>n+r.find(x=>x.player===p.id)!.place,0)}));const best=Math.min(...totals.map(x=>x.total));s.winners=totals.filter(x=>x.total===best).map(x=>x.id);}
 }
 export function pause(s:State,d:Dependencies,reason:string){if(!s.paused)s.paused={reason,since:d.now(),graceUntil:d.now()+d.grace};}
-export function connection(s:State,d:Dependencies,id:string,connected:boolean){
+export function connection(s:State,d:Dependencies,id:string,connected:boolean,client?:SeatClient){
  const p=player(s,id);p.connected=connected;
+ if(connected&&client){
+  const previousWait=drawWait(p);
+  p.client=client;
+  if(s.phase==='INTER_TURN'&&s.lastTurn&&s.next===id)s.unlockAt+=drawWait(p)-previousWait;
+
+  if(!client.reportsDiscardLanding&&s.next===id)s.pendingDiscardLanding=undefined;
+ }
  if((s.waiting??[]).some(q=>q.id===id)){p.ready=false;s.seq++;return;}
  if(roomLobby(s)){p.rejoinUntil=connected?undefined:d.now()+d.grace;if(!connected)p.ready=false;}
  if(connected&&!player(s,s.host).connected){const index=s.players.findIndex(p=>p.id===s.host);for(let i=1;i<=s.players.length;i++){const candidate=s.players[(index+i)%s.players.length];if(candidate.connected){s.host=candidate.id;break;}}}
@@ -303,6 +317,10 @@ export function apply(s:State,d:Dependencies,actor:string,c:Command):Reply{
  need(c.game===s.game&&c.round===s.round,'This action belongs to an earlier game or round.','STALE');
  const host=()=>need(s.host===actor,'Only the host can do that.');
  if(c.type==='abort'){host();if(!roomLobby(s))returnToLobby(s,d,actor);}
+ else if(c.type==='discardLanded'){
+  need(!s.paused&&s.phase==='INTER_TURN'&&s.next===actor&&s.pendingDiscardLanding===c.movement,'Discard landing changed.','STALE');
+  s.unlockAt=Math.max(s.unlockAt,d.now()+drawWait(p));s.pendingDiscardLanding=undefined;
+ }
  else if(c.type==='resume'){host();need(s.paused,'Game is not paused.');need(s.paused.reason!=='No cards available','Redeal this round to restore the card supply.');need(s.players.every(p=>p.connected),'Wait for all players to reconnect.');resumeRound(s,d);}
  else if(c.type==='redeal'){host();need(s.paused?.reason==='No cards available','Redeal is only available when the card supply is exhausted.');need(s.players.every(p=>p.connected),'All players must be connected.');startRound(s,d,true);}
  else {
@@ -330,8 +348,35 @@ export function apply(s:State,d:Dependencies,actor:string,c:Command):Reply{
     p.initial=[1,3];p.initialOpen=[1,3];
     for(const index of p.initial)remember(p,p.slots[index].card!);
    }break;
-   case 'draw':need((s.phase==='INTER_TURN')&&s.open,'Drawing is unavailable.');need(c.window===s.window&&c.turn===s.turn,'Turn or matching window changed.','STALE');need(s.next===actor,'It is another player’s turn.');need(!s.effects.length&&!s.ending,'Resolve the required card effect first.','WAIT');need(d.now()>=s.unlockAt,'Wait for the next draw.','EARLY');need(c.source==='draw'?s.deck.length>0:s.discard.length>0,'That pile is empty.');{s.open=false;const card=c.source==='draw'?supply(s,d,true)!:s.discard.pop()!;remember(p,card);s.held={id:ident(s),owner:actor,source:c.source,card};s.phase='HOLDING_DRAWN_CARD';s.lastTurn=undefined;movement(s,d,'draw',c.source,`held:${actor}`,{card,value:card.value,privateTo:c.source==='draw'?actor:undefined});}break;
-   case 'resolveDraw':need(s.phase==='HOLDING_DRAWN_CARD'&&s.held?.owner===actor,'You are not holding a drawn card.');need(c.turn===s.turn,'Turn changed.','STALE');need(d.now()>=s.visualUntil,'Wait for the draw movement.','WAIT');{const held=s.held;const at=Math.max(d.now(),s.visualUntil);let outgoing=held.card;let from=`held:${actor}`;if(c.target){need(c.target.player===actor,'Replace only your own occupied slot.');const v=slot(s,c.target);outgoing=v.card!;forget(p,outgoing);v.card=held.card;v.rev++;from=endpoint(actor,c.target.slot);movement(s,d,'replace',`held:${actor}`,from,{card:held.card,value:held.card.value,privateTo:held.source==='draw'?actor:undefined,at});effect(s,actor,outgoing.value);}else {need(held.source==='draw','A discard-pile card must replace a grid card.');forget(p,outgoing);}s.discard.push(outgoing);const underlying=s.discard.at(-2)?.value;s.held=undefined;s.reshufflePending=undefined;movement(s,d,'discard',from,'discard',{card:outgoing,value:outgoing.value,at,under:underlying});s.lastTurn=actor;s.turn++;if(s.caller){need(s.finalTurns[0]===actor,'Final turn order corrupted.','INTERNAL');s.finalTurns.shift();s.next=s.finalTurns[0]??s.caller;}else s.next=s.players[(s.players.indexOf(p)+1)%s.players.length].id;windowOpen(s,d,500);autoSkip(s);}break;
+   case 'hideInitial':{
+    const flip=p.initialFlip;
+    need(s.phase==='INITIAL_PEEK'&&flip,'Your opening cards are no longer showing.','STALE');
+    // A quick second press completes the opening flip before starting its return.
+    flip.hideAt=Math.min(flip.hideAt,Math.max(d.now(),flip.revealAt+360));
+    flip.finishAt=flip.hideAt+360;
+   }break;
+   case 'draw':need((s.phase==='INTER_TURN')&&s.open,'Drawing is unavailable.');need(c.window===s.window&&c.turn===s.turn,'Turn or matching window changed.','STALE');need(s.next===actor,'It is another player’s turn.');need(!s.effects.length&&!s.ending,'Resolve the required card effect first.','WAIT');need(!s.pendingDiscardLanding&&d.now()>=s.unlockAt,'Wait for the next draw.','EARLY');need(c.source==='draw'?s.deck.length>0:s.discard.length>0,'That pile is empty.');{s.open=false;const card=c.source==='draw'?supply(s,d,true)!:s.discard.pop()!;remember(p,card);s.held={id:ident(s),owner:actor,source:c.source,card};s.phase='HOLDING_DRAWN_CARD';s.lastTurn=undefined;movement(s,d,'draw',c.source,`held:${actor}`,{card,value:card.value,privateTo:c.source==='draw'?actor:undefined});}break;
+   case 'resolveDraw':{
+    need(s.phase==='HOLDING_DRAWN_CARD'&&s.held?.owner===actor,'You are not holding a drawn card.');
+    need(c.turn===s.turn,'Turn changed.','STALE');
+    const at=d.now();need(at>=s.visualUntil,'Wait for the draw movement.','WAIT');
+    const held=s.held;let outgoing=held.card,from=`held:${actor}`;
+    if(c.target){
+     need(c.target.player===actor,'Replace only your own occupied slot.');
+     const v=slot(s,c.target);outgoing=v.card!;forget(p,outgoing);v.card=held.card;v.rev++;from=endpoint(actor,c.target.slot);
+     movement(s,d,'replace',`held:${actor}`,from,{card:held.card,value:held.card.value,privateTo:held.source==='draw'?actor:undefined,at});
+     effect(s,actor,outgoing.value);
+    }else{
+     need(held.source==='draw','A discard-pile card must replace a grid card.');forget(p,outgoing);
+    }
+    s.discard.push(outgoing);s.held=undefined;s.reshufflePending=undefined;
+    const discard=movement(s,d,'discard',from,'discard',{card:outgoing,value:outgoing.value,at,under:s.discard.at(-2)?.value});
+    s.lastTurn=actor;s.turn++;
+    if(s.caller){
+     need(s.finalTurns[0]===actor,'Final turn order corrupted.','INTERNAL');s.finalTurns.shift();s.next=s.finalTurns[0]??s.caller;
+    }else s.next=s.players[(s.players.indexOf(p)+1)%s.players.length].id;
+    windowOpen(s,d,discard);autoSkip(s);
+   }break;
    case 'match':{
     need(s.finalEndsAt===undefined||d.now()<s.finalEndsAt,'The final matching window has closed.','STALE');
     need(active(s)&&s.phase!=='INITIAL_PEEK'&&!s.ending,'Matching is unavailable.');need(c.window===s.window,'This matching window is obsolete.','STALE');need(c.slots.length>0&&new Set(c.slots.map(t=>`${t.player}:${t.slot}`)).size===c.slots.length,'Select distinct cards.');need(c.slots.every(t=>t.player===actor),'Only match your own cards.');c.slots.forEach(t=>{const card=slot(s,t).card!;need(!t.cardId||s.cardTokens?.[card.id]===t.cardId,'The selected card changed.','STALE');});const late=!matchingOpen(s);
@@ -409,7 +454,7 @@ export function project(s:State,d:Dependencies,you:string,persistence:'memory'|'
  else if(s.reveals.some(r=>r.target.player===p.id&&r.target.slot===index&&r.target.rev===v.rev&&r.until>now))value=v.card.value;
  else {const e=s.effects[0];if(e?.actor===you&&e.viewUntil!==undefined&&e.viewUntil>now&&e.target?.player===p.id&&e.target.slot===index&&e.target.rev===v.rev)value=e.value;}}
  return {index,rev:v.rev,row:v.row??index%2,column:v.column??Math.floor(index/2),occupied:!!v.card,...(v.card&&s.cardTokens?.[v.card.id]?{cardId:s.cardTokens[v.card.id]}:{}),...(value===undefined?{}:{value})};})})),
- next:s.next,turn:s.turn,window:s.window,open:matchingOpen(s),unlockAt:s.unlockAt,visualUntil:s.visualUntil,restartAt:s.restartAt,finalEndsAt:s.finalEndsAt,betweenRounds:s.betweenRounds,roundStartsAt:s.roundStartsAt,
+ next:s.next,turn:s.turn,window:s.window,open:matchingOpen(s),pendingDiscardLanding:s.phase==='INTER_TURN'&&s.next===you?s.pendingDiscardLanding:undefined,unlockAt:s.unlockAt,visualUntil:s.visualUntil,restartAt:s.restartAt,finalEndsAt:s.finalEndsAt,betweenRounds:s.betweenRounds,roundStartsAt:s.roundStartsAt,
  reshufflePending:s.reshufflePending,reshuffling:s.reshuffling?{id:s.reshuffling.id,start:s.reshuffling.start,moveAt:s.reshuffling.moveAt,end:s.reshuffling.end,count:s.reshuffling.count}:undefined,drawCount:s.deck.length,discardCount:s.discard.length,discard:s.discard.at(-1)?.value,discardLayers,
  held:s.held?{id:s.held.id,cardId:s.cardTokens?.[s.held.card.id],owner:s.held.owner,source:s.held.source,...((s.held.owner===you||s.held.source==='discard')?{value:s.held.card.value}:{})}:undefined,
  effects:s.effects.map(e=>({id:e.id,actor:e.actor,kind:e.kind,viewUntil:e.viewUntil,target:e.target,...(e.actor===you&&e.peek?{peek:e.peek}:{}),...(e.actor===you&&e.targets?{targets:e.targets}:{})})),caller:s.caller,finalTurns:s.finalTurns,

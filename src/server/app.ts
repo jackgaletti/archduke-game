@@ -1,5 +1,5 @@
 import express from 'express';
-import { createServer } from 'node:http';
+import { createServer, type IncomingHttpHeaders } from 'node:http';
 import { resolve } from 'node:path';
 import { Server } from 'socket.io';
 import { z } from 'zod';
@@ -10,10 +10,17 @@ import { RuleError, type Dependencies } from '../engine/model.js';
 import type { Config } from './config.js';
 const name=z.string().trim().min(1).max(24).regex(/^[^\p{Cc}\p{Cf}]+$/u);
 function cookie(header:string|undefined,room:string){return (header??'').split(';').map(v=>v.trim().split('=')).find(([k])=>k===`ad_${room}`)?.[1]??'';}
+function isMobileDevice(headers:IncomingHttpHeaders){
+ const factors=String(headers['sec-ch-ua-form-factors']??'');
+ return /"(Mobile|Tablet)"/i.test(factors)||headers['sec-ch-ua-mobile']==='?1'||
+  /"(Android|iOS|iPadOS)"/i.test(String(headers['sec-ch-ua-platform']??''))||
+  /Android|iPhone|iPod|iPad|Mobile|Tablet|Silk\//i.test(headers['user-agent']??'');
+}
 export function createApp(config:Config,store?:Store,dependencies?:Dependencies){
  const app=express();const http=createServer(app);const rooms=new Rooms(store??(config.persistence==='sqlite'?new SQLiteStore(config.dataDir):new MemoryStore()),config,dependencies);
  app.disable('x-powered-by');app.set('trust proxy',config.production?1:false);app.use(express.json({limit:'8kb'}));
  app.use((req,res,next)=>{res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Referrer-Policy','no-referrer');res.setHeader('Cache-Control','no-store');res.setHeader('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ws: wss:; frame-ancestors 'none'; base-uri 'self'");
+  res.setHeader('Accept-CH','Sec-CH-UA-Form-Factors');
   if(req.method==='POST'&&req.headers.origin!==config.origin){res.status(403).json({message:'Origin not allowed.'});return;}next();});
  const limits=new Map<string,{count:number;until:number}>();
  app.use('/api',(req,res,next)=>{const key=req.ip??'unknown';const now=Date.now();let b=limits.get(key);if(!b||b.until<now){b={count:0,until:now+60000};limits.set(key,b);}if(++b.count>80){res.status(429).json({message:'Too many requests. Try again shortly.'});return;}if(limits.size>10000)for(const [k,v] of limits)if(v.until<now)limits.delete(k);next();});
@@ -26,7 +33,10 @@ export function createApp(config:Config,store?:Store,dependencies?:Dependencies)
   const existing=rooms.auth(room,cookie(req.headers.cookie,room.data.state.room));if(existing){res.json({room:room.data.state.room,code:room.data.state.code});return;}
   try{const result=await rooms.join(room,input.data.name,input.data.id);setCookie(res,room.data.state.room,result.credential);res.json({room:room.data.state.room,code:room.data.state.code});}catch(e){res.status(400).json({message:e instanceof RuleError?e.message:'Could not save your seat. Try again.'});}});
  app.get('/api/invite/:invite',(req,res)=>{const room=rooms.findInvite(req.params.invite);if(!room){res.status(404).json({message:'This game is no longer available'});return;}res.json({room:room.data.state.room,code:room.data.state.code,authenticated:!!rooms.auth(room,cookie(req.headers.cookie,room.data.state.room))});});
- app.get('/api/room/:room',(req,res)=>{const room=rooms.rooms.get(req.params.room);if(!room){res.status(404).json({message:'This game is no longer available'});return;}if(!rooms.auth(room,cookie(req.headers.cookie,req.params.room))){res.status(403).json({message:'Use your invitation to join this room.'});return;}res.json({room:req.params.room,code:room.data.state.code});});
+ app.get('/api/room/:room',(req,res)=>{const room=rooms.rooms.get(req.params.room);if(!room){res.status(404).json({message:'This game is no longer available'});return;}if(!rooms.auth(room,cookie(req.headers.cookie,req.params.room))){res.status(403).json({message:'Use your invitation to join this room.'});return;}
+  // Browsers can omit HTTP client hints from the subsequent WebSocket upgrade.
+  res.cookie('ad_mobile_hint',isMobileDevice(req.headers)?'1':'0',{httpOnly:true,secure:config.production,sameSite:'strict',path:'/socket.io/'});
+  res.json({room:req.params.room,code:room.data.state.code});});
  const io=new Server(http,{transports:['websocket'],maxHttpBufferSize:16384,allowRequest:(req,done)=>done(null,req.headers.origin===config.origin)});
  app.post('/api/room/:room/leave',async(req,res)=>{
   const input=z.object({id:z.string().uuid()}).strict().safeParse(req.body);
@@ -48,7 +58,9 @@ export function createApp(config:Config,store?:Store,dependencies?:Dependencies)
   room.expire=()=>{for(const controller of room.controllers.values()){const client=io.sockets.sockets.get(controller);client?.emit('expired');client?.disconnect(true);}};
   room.publish=view=>{for(const [id,controller] of room.controllers)io.sockets.sockets.get(controller)?.emit('state',view(id));};
   const previous=room.controllers.get(seat);
-  const connected=rooms.connect(room,seat,socket.id).then(()=>{if(previous){const old=io.sockets.sockets.get(previous);old?.emit('takenOver');old?.disconnect(true);}socket.emit('state',project(room.data.state,rooms.deps,seat,config.persistence));}).catch(()=>socket.disconnect(true));
+  const mobileDevice=isMobileDevice(socket.request.headers)||cookie(socket.request.headers.cookie,'mobile_hint')==='1'||socket.handshake.auth.touchMac===true;
+  const client={mobileDevice,reportsDiscardLanding:socket.handshake.auth.reportsDiscardLanding===true};
+  const connected=rooms.connect(room,seat,socket.id,client).then(()=>{if(previous){const old=io.sockets.sockets.get(previous);old?.emit('takenOver');old?.disconnect(true);}socket.emit('state',project(room.data.state,rooms.deps,seat,config.persistence));}).catch(()=>socket.disconnect(true));
   let count=0;let until=Date.now()+1000;
   socket.on('command',async(input,ack)=>{await connected;if(typeof ack!=='function')return;if(Date.now()>until){until=Date.now()+1000;count=0;}if(++count>80){ack({ok:false,code:'RATE_LIMIT',message:'Too many actions. Slow down.',seq:room.data.state.seq});return;}ack(await rooms.command(room,seat,socket.id,input));});
   socket.on('sync',async()=>{await connected;if(room.controllers.get(seat)===socket.id)socket.emit('state',project(room.data.state,rooms.deps,seat,config.persistence));});

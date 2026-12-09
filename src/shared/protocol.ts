@@ -9,6 +9,8 @@ export const commandSchema = z.discriminatedUnion('type', [
   z.strictObject({...base,type:z.literal('ready'),ready:z.boolean()}),
   z.strictObject({...base,type:z.literal('start')}),
   z.strictObject({...base,type:z.literal('flipInitial')}),
+  z.strictObject({...base,type:z.literal('hideInitial')}),
+  z.strictObject({...base,type:z.literal('discardLanded'),movement:id}),
   z.strictObject({...base,type:z.literal('peekInitial'),target:targetSchema,reveal:z.boolean()}),
   z.strictObject({...base,type:z.literal('draw'),source:z.enum(['draw','discard']),window:id,turn:z.number().int()}),
   z.strictObject({...base,type:z.literal('resolveDraw'),turn:z.number().int(),target:targetSchema.optional()}),
@@ -41,7 +43,7 @@ export type InvalidMatch = {
 export type View = {
  room:string;code:string;invite:string;you:string;host:string;game:number;round:number;seq:number;phase:Phase;serverNow:number;
  lobby?:{inProgress:boolean;canStart:boolean;players:{id:string;name:string;connected:boolean;ready:boolean}[]};
- viewingFinalScores?:boolean;manualInitialFlip?:boolean;initialPeek?:{revealAt:number;hideAt:number;finishAt:number};players:PublicPlayer[];next:string;turn:number;window:string;open:boolean;unlockAt:number;visualUntil:number;restartAt:number;finalEndsAt?:number;betweenRounds?:boolean;roundStartsAt?:number;
+ viewingFinalScores?:boolean;manualInitialFlip?:boolean;initialPeek?:{revealAt:number;hideAt:number;finishAt:number};players:PublicPlayer[];next:string;turn:number;window:string;open:boolean;pendingDiscardLanding?:string;unlockAt:number;visualUntil:number;restartAt:number;finalEndsAt?:number;betweenRounds?:boolean;roundStartsAt?:number;
  reshufflePending?:boolean;reshuffling?:Reshuffle;drawCount:number;discardCount:number;discard?:number;discardLayers?:{cardId?:string;value:number}[];held?:{id:string;cardId?:string;owner:string;source:'draw'|'discard';value?:number};
  effects:{id:string;actor:string;kind:1|11|12;viewUntil?:number;peek?:PeekPresentation;target?:Target;targets?:Target[]}[];caller?:string;finalTurns:string[];
  invalidMatches?:InvalidMatch[];paused?:{reason:string;since:number;graceUntil:number};movements:Movement[];activity:string[];history:Result[][];winners:string[];

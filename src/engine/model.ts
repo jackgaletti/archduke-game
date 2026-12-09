@@ -2,7 +2,8 @@ import type { Phase, Movement, Result, Reply, Target, Reshuffle, InvalidMatch, P
 export type Card = {id:number;value:number};
 export type Slot = {rev:number;card?:Card;row?:number;column?:number};
 export type FinishedTable = Pick<View,'game'|'players'|'history'|'winners'|'caller'|'drawCount'|'discardCount'|'discard'>;
-export type Player = {id:string;name:string;connected:boolean;ready:boolean;rejoinUntil?:number;reviewingResults?:boolean;viewingLeaderboard?:boolean;viewingFinalScores?:boolean;finishedTable?:FinishedTable;slots:Slot[];columns?:number;initialFlip?:{revealAt:number;hideAt:number;finishAt:number};initial?:number[];initialOpen?:number[];seen?:number[];hidden:boolean};
+export type SeatClient = {mobileDevice:boolean;reportsDiscardLanding:boolean};
+export type Player = {id:string;client?:SeatClient;name:string;connected:boolean;ready:boolean;rejoinUntil?:number;reviewingResults?:boolean;viewingLeaderboard?:boolean;viewingFinalScores?:boolean;finishedTable?:FinishedTable;slots:Slot[];columns?:number;initialFlip?:{revealAt:number;hideAt:number;finishAt:number};initial?:number[];initialOpen?:number[];seen?:number[];hidden:boolean};
 export type Effect = {id:string;actor:string;kind:1|11|12;target?:Target;targets?:Target[];viewUntil?:number;peek?:PeekPresentation;value?:number};
 export type MatchBatch={window?:string;turn?:number;attempts?:{target:Target;card:Card;cardId?:string}[];actor:string;id:string;slots:Target[];late:boolean;results:string[]};
 export type State = {
@@ -13,7 +14,7 @@ export type State = {
  invalidMatches?:InvalidMatch[];cardTokens?:Record<number,string>;
  pendingMatch?:MatchBatch;deferredLate?:MatchBatch[];
  ranking?:{groups:Result[][];result:Result[];drawn:{row:Result;card:Card}[]};
- initialPeek?:{revealAt:number;hideAt:number;finishAt:number;stage:number};next:string;turn:number;window:string;open:boolean;unlockAt:number;visualUntil:number;restartAt:number;finalEndsAt?:number;betweenRounds?:boolean;roundStartsAt?:number;
+ initialPeek?:{revealAt:number;hideAt:number;finishAt:number;stage:number};next:string;turn:number;window:string;open:boolean;pendingDiscardLanding?:string;unlockAt:number;visualUntil:number;restartAt:number;finalEndsAt?:number;betweenRounds?:boolean;roundStartsAt?:number;
  effects:Effect[];caller?:string;finalTurns:string[];lastTurn?:string;
  paused?:{reason:string;since:number;graceUntil:number};ending?:boolean;incorrectApplied:boolean;
  movements:(Movement & {privateTo?:string})[];reveals:{target:Target;value:number;until:number}[];activity:string[];history:Result[][];winners:string[];

@@ -134,18 +134,20 @@ for (const legacy of [false, true]) test(`deal and flip wait for local landing o
   await actor.locator('.own .pending-card').click();
   await frame('discard',160);
   const next = pages.find(p=>p!==actor)!;
-  await advance(500);await next.locator('[data-endpoint=discard]').click();
-  for(const p of pages){
-   await expect.poll(()=>state(p).held?.owner).toBe(state(next).you);
-   await expect(p.locator(held)).toHaveAttribute('data-flight','true');
-  }
-  await advance(1500);
-  for (const p of pages) {
-   await expect(p.locator('[data-motion=discard]')).toHaveCount(1);
-   await expect(p.locator('[data-motion=draw]')).toHaveCount(0);
-   await expect(p.locator(held+' > .card-face')).toBeHidden();
-  }
-  await frame('discard','land');
+  const nextPile=next.locator('[data-endpoint=discard]');
+  await advance(2100);
+  await expect(nextPile).toBeDisabled();
+  const discardId=state(next).pendingDiscardLanding!;
+  expect(discardId).toBeTruthy();
+  const nextFlight=next.locator('[data-motion=discard]');
+  await nextFlight.evaluate(el=>el.getAnimations({subtree:true}).forEach(a=>a.finish()));
+  await expect.poll(()=>state(next).pendingDiscardLanding).toBeUndefined();
+  expect(state(next).unlockAt).toBe(now+1000);
+  await advance(999);await expect(nextPile).toBeDisabled();
+  await advance(1);await nextPile.click();
+  for(const p of pages)await expect.poll(()=>state(p).held?.owner).toBe(state(next).you);
+  // The outgoing player's slower animation can finish independently.
+  await actor.locator('[data-motion=discard]').evaluate(el=>el.getAnimations({subtree:true}).forEach(a=>a.finish()));
   await frame('draw',200);
   for (const p of pages) {
    await expect(p.locator('[data-motion=discard]')).toHaveCount(0);

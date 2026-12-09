@@ -9,13 +9,17 @@ export async function invite(page:Page){await page.context().grantPermissions(['
 export async function create(page:Page,url='http://localhost:3100',name='Ada'){observe(page);await page.goto(url);await page.getByRole('textbox',{name:'Name',exact:true}).fill(name);await page.getByRole('button',{name:'Start',exact:true}).click();await expect(page.locator('.room-lobby')).toHaveAttribute('data-phase','LOBBY');return invite(page);}
 export async function join(browser:Browser,link:string,name:string){const ctx=await browser.newContext({viewport:{width:1440,height:1000}});const page=await ctx.newPage();observe(page);await page.goto(link);await page.getByRole('textbox',{name:'Name',exact:true}).fill(name);await page.getByRole('button',{name:'Join',exact:true}).click();await expect(page.locator('.room-lobby')).toHaveAttribute('data-phase','LOBBY');return page;}
 export async function start(pages:Page[]){for(const p of pages)await p.getByRole('button',{name:/^ready$/i}).click();if(state(pages[0]).lobby){const host=pages.find(p=>state(p).host===state(p).you)!;await host.getByRole('button',{name:'Start Game',exact:true}).click();}await expect.poll(()=>pages.every(p=>state(p)?.phase==='INITIAL_PEEK')).toBe(true);}
+export async function spacePeek(page:Page){
+ await expect(page.locator('.own [data-slot="1"]')).toBeEnabled();
+ await page.keyboard.press('Space');
+ await expect(page.locator('.own .card-front img')).toHaveCount(2);
+}
 export async function peek(pages:Page[]){
  await Promise.all(pages.map(async page=>{
-  await page.getByRole('button',{name:'Flip',exact:true}).click();
-  await expect(page.locator('.seat.own .card-front img')).toHaveCount(2);
+  await spacePeek(page);
   for(const i of [1,3])await expect(page.locator(`.seat.own [data-slot="${i}"] .card-front img`)).toHaveCount(1);
   await expect(page.locator('.seat:not(.own) .card-front img')).toHaveCount(0);
-  await expect(page.locator('.seat.own [data-slot]:enabled')).toHaveCount(0);
+  await expect(page.locator('.seat.own [data-slot]:enabled')).toHaveCount(2);
  }));
  for(const page of pages){
   await expect(page.locator('.game')).toHaveAttribute('data-phase','INTER_TURN');

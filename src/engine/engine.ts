@@ -1,3 +1,4 @@
+import { OPENING_FLIP_MS, OPENING_VIEW_MS, type OpeningFlip } from '../shared/opening-peek.js';
 import { travelEnd } from '../shared/card-travel.js';
 import { normalizeRows, reflowAfterRemoval, addToHand } from './hand.js';
 import { MAX_PLAYERS, playerCountSchema } from '../shared/protocol.js';
@@ -115,10 +116,10 @@ export function startRound(s:State,d:Dependencies,redeal=false){
  s.invalidMatches=[];s.cardTokens={};
  s.reshufflePending=undefined;s.reshuffling=undefined;s.pendingMatch=undefined;s.deferredLate=undefined;s.ranking=undefined;
  s.deck=shuffle(deck(),d.randomInt);s.discard=[];s.held=undefined;s.effects=[];s.caller=undefined;s.finalTurns=[];s.lastTurn=undefined;s.open=false;s.window='';s.incorrectApplied=false;s.ending=false;s.paused=undefined;s.reveals=[];s.movements=[];s.next=starter;s.turn=0;s.visualUntil=d.now();s.unlockAt=d.now();s.restartAt=0;s.phase='INITIAL_PEEK';s.finalEndsAt=undefined;s.betweenRounds=false;
- for(const p of s.players){p.slots=Array.from({length:4},(_,i)=>({rev:1,card:s.deck.pop()!,row:i%2,column:Math.floor(i/2)}));p.columns=2;p.initialFlip=undefined;p.initial=undefined;p.initialOpen=[];p.seen=[];p.hidden=false;p.ready=false;p.reviewingResults=false;p.viewingLeaderboard=false;for(let i=0;i<4;i++){const start=d.now()+i*40;s.movements.push({id:ident(s),kind:'deal',cardId:cardToken(s,p.slots[i].card!),from:'draw',to:endpoint(p.id,i),start,end:start+d.motion});}}
+ for(const p of s.players){p.slots=Array.from({length:4},(_,i)=>({rev:1,card:s.deck.pop()!,row:i%2,column:Math.floor(i/2)}));p.columns=2;p.openingFlips=[];p.initial=undefined;p.seen=[];p.hidden=false;p.ready=false;p.reviewingResults=false;p.viewingLeaderboard=false;for(let i=0;i<4;i++){const start=d.now()+i*40;s.movements.push({id:ident(s),kind:'deal',cardId:cardToken(s,p.slots[i].card!),from:'draw',to:endpoint(p.id,i),start,end:start+d.motion});}}
  s.visualUntil=d.now()+120+d.motion;
  s.initialPeek=undefined;
- log(s,`Round ${s.round}: flip your bottom two cards.`);
+ log(s,`Round ${s.round}: choose two of your cards to reveal.`);
 }
 export const roomLobby=(s:State)=>s.phase==='LOBBY'&&!s.betweenRounds;
 export function canStartGame(s:State,d:Dependencies){
@@ -166,7 +167,7 @@ function maybeBeginReadyRound(s:State,d:Dependencies){
 function prepareNextRound(s:State,d:Dependencies){
  s.reshufflePending=undefined;s.reshuffling=undefined;s.pendingMatch=undefined;s.deferredLate=undefined;s.ranking=undefined;
  s.phase='LOBBY';s.betweenRounds=true;s.deck=deck();s.discard=[];s.held=undefined;s.caller=undefined;s.lastTurn=undefined;s.finalTurns=[];s.finalEndsAt=undefined;s.effects=[];s.movements=[];s.reveals=[];s.next='';s.open=false;
- for(const p of s.players){p.slots=[];p.columns=2;p.reviewingResults=false;p.viewingLeaderboard=false;p.initialFlip=undefined;p.initial=undefined;p.initialOpen=[];p.seen=[];p.hidden=false;}
+ for(const p of s.players){p.slots=[];p.columns=2;p.reviewingResults=false;p.viewingLeaderboard=false;p.openingFlips=[];p.initial=undefined;p.seen=[];p.hidden=false;}
  maybeBeginReadyRound(s,d);
 }
 function rank(s:State,d:Dependencies):Result[]|undefined{
@@ -231,9 +232,22 @@ export function connection(s:State,d:Dependencies,id:string,connected:boolean,cl
  if(connected)maybeBeginReadyRound(s,d);
  s.seq++;
 }
+function revealOpeningCard(p:Player,index:number,now:number){
+ const viewed=p.initial??=[];
+ if(viewed.length>=2||viewed.includes(index))return;
+ const hideAt=now+OPENING_FLIP_MS+OPENING_VIEW_MS;
+ viewed.push(index);
+ (p.openingFlips??=[]).push({slot:index,revealAt:now,hideAt,finishAt:hideAt+OPENING_FLIP_MS});
+ remember(p,p.slots[index].card!);
+}
+function hideOpeningCard(flip:OpeningFlip,now:number){
+ // Finish turning face up before reversing, even on a quick double click.
+ flip.hideAt=Math.min(flip.hideAt,Math.max(now,flip.revealAt+OPENING_FLIP_MS));
+ flip.finishAt=flip.hideAt+OPENING_FLIP_MS;
+}
 export function shiftInitialFlips(s:State,shift:number){
- for(const p of s.players)if(p.initialFlip){
-  p.initialFlip.revealAt+=shift;p.initialFlip.hideAt+=shift;p.initialFlip.finishAt+=shift;
+ for(const p of s.players)for(const flip of p.openingFlips??[]){
+  flip.revealAt+=shift;flip.hideAt+=shift;flip.finishAt+=shift;
  }
 }
 function resumeRound(s:State,d:Dependencies){
@@ -285,8 +299,10 @@ export function tick(s:State,d:Dependencies):boolean{
  if(active(s)&&s.phase!=='INITIAL_PEEK'&&beginReshuffle(s,d))changed=true;
  if(s.phase==='INITIAL_PEEK'){
   for(const p of s.players){
-   if(!p.initialFlip||d.now()<p.initialFlip.finishAt)continue;
-   p.initialFlip=undefined;p.initialOpen=[];p.hidden=true;p.ready=true;changed=true;
+   if(!p.openingFlips?.some(flip=>d.now()>=flip.finishAt))continue;
+   p.openingFlips=p.openingFlips.filter(flip=>d.now()<flip.finishAt);
+   if(p.initial?.length===2&&!p.openingFlips.length){p.hidden=true;p.ready=true;}
+   changed=true;
   }
   if(s.players.every(p=>p.hidden)){
    const card=supply(s,d)!;s.discard.push(card);
@@ -340,20 +356,23 @@ export function apply(s:State,d:Dependencies,actor:string,c:Command):Reply{
      else if(s.players.every(q=>!q.reviewingResults))prepareNextRound(s,d);
     }
    }break;
-   case 'peekInitial':need(false,'Use Flip to reveal both bottom cards.');break;
-   case 'flipInitial':{
-    need(s.phase==='INITIAL_PEEK'&&!p.initialFlip&&!p.hidden,'You already flipped or the round has moved on.','STALE');
-    const start=d.now();need(start>=s.visualUntil,'Wait for the deal.','EARLY');
-    p.initialFlip={revealAt:start,hideAt:start+2360,finishAt:start+2720};
-    p.initial=[1,3];p.initialOpen=[1,3];
-    for(const index of p.initial)remember(p,p.slots[index].card!);
-   }break;
+   case 'peekInitial':
+   case 'flipInitial':
    case 'hideInitial':{
-    const flip=p.initialFlip;
-    need(s.phase==='INITIAL_PEEK'&&flip,'Your opening cards are no longer showing.','STALE');
-    // A quick second press completes the opening flip before starting its return.
-    flip.hideAt=Math.min(flip.hideAt,Math.max(d.now(),flip.revealAt+360));
-    flip.finishAt=flip.hideAt+360;
+    need(s.phase==='INITIAL_PEEK'&&!p.hidden,'The opening peek has finished.','STALE');
+    const now=d.now();
+    need(now>=s.visualUntil,'Wait for the deal.','EARLY');
+    if(c.type==='peekInitial'){
+     need(c.target.player===actor,'Choose a card in your own hand.');
+     slot(s,c.target);
+     const flip=p.openingFlips?.find(f=>f.slot===c.target.slot);
+     if(flip&&c.reveal!==true)hideOpeningCard(flip,now);
+     else if(c.reveal!==false)revealOpeningCard(p,c.target.slot,now);
+    }else if(c.type==='hideInitial'||p.initial?.length===2){
+     for(const flip of p.openingFlips??[])hideOpeningCard(flip,now);
+    }else{
+     for(const index of [1,3])revealOpeningCard(p,index,now);
+    }
    }break;
    case 'draw':need((s.phase==='INTER_TURN')&&s.open,'Drawing is unavailable.');need(c.window===s.window&&c.turn===s.turn,'Turn or matching window changed.','STALE');need(s.next===actor,'It is another player’s turn.');need(!s.effects.length&&!s.ending,'Resolve the required card effect first.','WAIT');need(!s.pendingDiscardLanding&&d.now()>=s.unlockAt,'Wait for the next draw.','EARLY');need(c.source==='draw'?s.deck.length>0:s.discard.length>0,'That pile is empty.');{s.open=false;const card=c.source==='draw'?supply(s,d,true)!:s.discard.pop()!;remember(p,card);s.held={id:ident(s),owner:actor,source:c.source,card};s.phase='HOLDING_DRAWN_CARD';s.lastTurn=undefined;movement(s,d,'draw',c.source,`held:${actor}`,{card,value:card.value,privateTo:c.source==='draw'?actor:undefined});}break;
    case 'resolveDraw':{
@@ -446,11 +465,16 @@ export function project(s:State,d:Dependencies,you:string,persistence:'memory'|'
   discardLayers.push({cardId,value:card.value});
   if(!cardId||!incoming.has(cardId))break;
  }
+ const openingNow=s.paused?.since??Math.max(now,s.restartAt);
+ const openingFlips=s.phase==='INITIAL_PEEK'?(player(s,you).openingFlips??[]):undefined;
+ // A browser still running the paired-flip UI can finish its bottom-card shortcut.
+ const bottomLeft=openingFlips?.find(f=>f.slot===1),bottomRight=openingFlips?.find(f=>f.slot===3);
+ const paired=bottomLeft&&bottomRight&&bottomLeft.revealAt===bottomRight.revealAt&&bottomLeft.hideAt===bottomRight.hideAt;
  const scoring=['ROUND_RESULTS','GAME_RESULTS'].includes(s.phase);
- return {room:s.room,code:s.code,invite:s.invite,you,host:s.host,game:s.game,round:s.round,seq:s.seq,phase:s.phase,serverNow:d.now(),viewingFinalScores:player(s,you).viewingFinalScores,manualInitialFlip:s.phase==='INITIAL_PEEK'||undefined,initialPeek:s.phase==='INITIAL_PEEK'?player(s,you).initialFlip:undefined,
- players:s.players.map(p=>({id:p.id,name:p.name,connected:p.connected,ready:p.ready,reviewingResults:p.reviewingResults,viewingLeaderboard:p.viewingLeaderboard,peeked:p.hidden,columns:p.columns??Math.max(2,Math.ceil(p.slots.length/2)),...(p.id===you&&s.phase==='INITIAL_PEEK'?{initialViewed:p.initial??[],initialOpen:p.initialFlip&&now<p.initialFlip.hideAt?p.initialOpen??[]:[]}:{}),slots:p.slots.map((v,index)=>{
+ return {room:s.room,code:s.code,invite:s.invite,you,host:s.host,game:s.game,round:s.round,seq:s.seq,phase:s.phase,serverNow:d.now(),viewingFinalScores:player(s,you).viewingFinalScores,manualInitialFlip:s.phase==='INITIAL_PEEK'||undefined,openingFlips,initialPeek:paired?{revealAt:bottomLeft.revealAt,hideAt:bottomLeft.hideAt,finishAt:bottomLeft.finishAt}:undefined,
+ players:s.players.map(p=>({id:p.id,name:p.name,connected:p.connected,ready:p.ready,reviewingResults:p.reviewingResults,viewingLeaderboard:p.viewingLeaderboard,peeked:p.hidden,columns:p.columns??Math.max(2,Math.ceil(p.slots.length/2)),...(p.id===you&&s.phase==='INITIAL_PEEK'?{initialViewed:p.initial??[],initialOpen:openingFlips?.filter(f=>openingNow>=f.revealAt&&openingNow<f.hideAt).map(f=>f.slot)??[]}:{}),slots:p.slots.map((v,index)=>{
  let value:number|undefined;if(v.card){if(scoring)value=v.card.value;
- else if(p.id===you&&s.phase==='INITIAL_PEEK'&&p.initialFlip&&now>=p.initialFlip.revealAt&&now<p.initialFlip.finishAt&&[1,3].includes(index))value=v.card.value;
+ else if(p.id===you&&openingFlips?.some(f=>f.slot===index&&openingNow>=f.revealAt&&openingNow<f.finishAt))value=v.card.value;
  else if(s.reveals.some(r=>r.target.player===p.id&&r.target.slot===index&&r.target.rev===v.rev&&r.until>now))value=v.card.value;
  else {const e=s.effects[0];if(e?.actor===you&&e.viewUntil!==undefined&&e.viewUntil>now&&e.target?.player===p.id&&e.target.slot===index&&e.target.rev===v.rev)value=e.value;}}
  return {index,rev:v.rev,row:v.row??index%2,column:v.column??Math.floor(index/2),occupied:!!v.card,...(v.card&&s.cardTokens?.[v.card.id]?{cardId:s.cardTokens[v.card.id]}:{}),...(value===undefined?{}:{value})};})})),

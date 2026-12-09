@@ -7,7 +7,7 @@ function fixture(count=2){let time=10000;let serial=0;const d:Dependencies={now:
  const send=(who:string,a:Action)=>{const reply=apply(s,d,who,{...a,id:`a${++serial}`,game:s.game,round:s.round} as Command);assertCards(s);return reply;};send('p0',{type:'start'});
  const ref=(who='p0',index=0):Target=>({player:who,slot:index,rev:s.players.find(p=>p.id===who)!.slots[index].rev});
  const settle=()=>{time=Math.max(time,s.visualUntil,s.unlockAt);};
- const peek=()=>{time=Math.max(time,s.visualUntil);for(const p of s.players)send(p.id,{type:'flipInitial'});time=s.players[0].initialFlip!.finishAt;tick(s,d);settle();};
+ const peek=()=>{time=Math.max(time,s.visualUntil);for(const p of s.players)send(p.id,{type:'flipInitial'});time=s.players[0].openingFlips![0].finishAt;tick(s,d);settle();};
  const draw=(who=s.next,source:'draw'|'discard'='draw')=>send(who,{type:'draw',source,window:s.window,turn:s.turn});
  const discard=(who=s.held!.owner,target?:Target)=>{settle();return send(who,{type:'resolveDraw',turn:s.turn,target});};
  const match=(who:string,indices:number[])=>send(who,{type:'match',window:s.window,slots:indices.map(i=>ref(who,i))});
@@ -22,11 +22,11 @@ describe('physical cards and private initial information',()=>{
  it('waits for the last private flip and full return before opening play',()=>{
   const f=fixture();expect(()=>f.send('p0',{type:'flipInitial'})).toThrow(/deal/);
   f.settle();f.advance(10000);tick(f.s,f.d);expect(f.s.phase).toBe('INITIAL_PEEK');
-  f.send('p0',{type:'flipInitial'});const first=f.s.players[0].initialFlip!;
+  f.send('p0',{type:'flipInitial'});const first=f.s.players[0].openingFlips![0];
   expect(first.hideAt-first.revealAt-360).toBe(2000);
   expect(project(f.s,f.d,'p0').players[0].slots.filter(s=>s.value!==undefined).map(s=>s.index)).toEqual([1,3]);
   expect(project(f.s,f.d,'p1').players.flatMap(p=>p.slots).every(s=>s.value===undefined)).toBe(true);
-  expect(()=>f.send('p0',{type:'flipInitial'})).toThrow();f.setTime(first.finishAt);tick(f.s,f.d);
+  f.setTime(first.finishAt);tick(f.s,f.d);
   expect(f.s.players[0].hidden).toBe(true);expect(f.s.phase).toBe('INITIAL_PEEK');
   f.send('p1',{type:'flipInitial'});f.advance(2719);tick(f.s,f.d);expect(f.s.discard).toHaveLength(0);
   f.advance(1);tick(f.s,f.d);expect(f.s.phase).toBe('INTER_TURN');expect(f.s.discard).toHaveLength(1);
@@ -34,10 +34,38 @@ describe('physical cards and private initial information',()=>{
  it('queues a quick flip-back until the opening animation completes and never reopens the cards',()=>{
   const f=fixture();f.settle();f.send('p0',{type:'flipInitial'});
   const start=f.d.now();f.advance(50);f.send('p0',{type:'hideInitial'});
-  expect(f.s.players[0].initialFlip).toEqual({revealAt:start,hideAt:start+360,finishAt:start+720});
-  f.setTime(start+500);f.send('p0',{type:'hideInitial'});expect(f.s.players[0].initialFlip!.finishAt).toBe(start+720);
+  expect(f.s.players[0].openingFlips?.[0]).toEqual({slot:1,revealAt:start,hideAt:start+360,finishAt:start+720});
+  f.setTime(start+500);f.send('p0',{type:'hideInitial'});expect(f.s.players[0].openingFlips![0].finishAt).toBe(start+720);
   f.setTime(start+720);tick(f.s,f.d);expect(f.s.players[0].hidden).toBe(true);
   expect(()=>f.send('p0',{type:'flipInitial'})).toThrow();expect(f.s.phase).toBe('INITIAL_PEEK');
+ });
+ it('times two chosen cards independently and keeps spent choices private after they close',()=>{
+  const f=fixture();f.settle();
+  const click=(index:number)=>f.send('p0',{type:'peekInitial',target:f.ref('p0',index)});
+  const faces=()=>project(f.s,f.d,'p0').players[0].slots.filter(s=>s.value!==undefined).map(s=>s.index);
+  expect(()=>f.send('p0',{type:'peekInitial',target:f.ref('p1',0)})).toThrow(/own hand/);
+  click(2);const first=f.d.now();f.advance(1000);click(0);click(3);
+  expect(f.s.players[0].initial).toEqual([2,0]);expect(faces()).toEqual([0,2]);
+  const observer=project(f.s,f.d,'p1');
+  expect(observer.players[0].initialViewed).toBeUndefined();
+  expect(observer.players[0].slots.every(s=>s.value===undefined)).toBe(true);
+  expect(observer.openingFlips).toEqual([]);
+  f.setTime(first+2720);tick(f.s,f.d);expect(faces()).toEqual([0]);
+  click(2);click(1);expect(faces()).toEqual([0]);expect(f.s.invalidMatches).toEqual([]);
+  click(0);f.advance(360);tick(f.s,f.d);expect(faces()).toEqual([]);
+  expect(f.s.players[0].hidden).toBe(true);expect(f.s.phase).toBe('INITIAL_PEEK');
+ });
+ it('keeps the second choice available after the first closes and lets Space finish the selection',()=>{
+  for(const [first,bottom] of [[0,1],[1,3],[2,1],[3,1]]){
+   const f=fixture();f.settle();
+   f.send('p0',{type:'peekInitial',target:f.ref('p0',first)});f.advance(2720);tick(f.s,f.d);
+   expect(f.s.players[0].hidden).toBe(false);
+   f.send('p0',{type:'peekInitial',target:f.ref('p0',first)});
+   expect(f.s.players[0].openingFlips).toHaveLength(0);
+   f.send('p0',{type:'flipInitial'});expect(f.s.players[0].initial).toEqual([first,bottom]);
+   f.send('p0',{type:'flipInitial'});f.advance(720);tick(f.s,f.d);
+   expect(f.s.players[0].hidden).toBe(true);
+  }
  });
  it('initial discard never triggers an effect but initial matching does',()=>{const f=fixture();f.s.deck.push(...f.s.deck.splice(f.s.deck.findIndex(c=>c.value===1),1));f.peek();expect(f.s.effects).toHaveLength(0);rig(f.s,[[1,2],[3,4]],1);f.match('p0',[0]);expect(f.s.effects[0]).toMatchObject({actor:'p0',kind:1});});
 });
@@ -120,10 +148,10 @@ it('projects actual call eligibility and filters private movement faces per reci
 
  it('preserves individual reveal time and unflipped seats on reconnect',()=>{
   const f=fixture();f.settle();f.send('p0',{type:'flipInitial'});f.advance(1360);
-  const remaining=f.s.players[0].initialFlip!.finishAt-f.d.now();
+  const remaining=f.s.players[0].openingFlips![0].finishAt-f.d.now();
   connection(f.s,f.d,'p0',false);f.advance(5000);connection(f.s,f.d,'p0',true);
-  expect(f.s.players[0].initialFlip!.finishAt-f.s.restartAt).toBe(remaining);
-  expect(f.s.players[1].initialFlip).toBeUndefined();f.setTime(f.s.players[0].initialFlip!.finishAt);tick(f.s,f.d);
+  expect(f.s.players[0].openingFlips![0].finishAt-f.s.restartAt).toBe(remaining);
+  expect(f.s.players[1].openingFlips).toEqual([]);f.setTime(f.s.players[0].openingFlips![0].finishAt);tick(f.s,f.d);
   expect(f.s.phase).toBe('INITIAL_PEEK');expect(f.s.players[0].hidden).toBe(true);
  });
 

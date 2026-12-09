@@ -83,16 +83,12 @@ export function GameTable({v,now,connected,taken,pending,loaded,error,clearError
  },[choice,choiceScope,liveMatch,paused]);
  const callButton=useRef<HTMLButtonElement>(null);
  const progressButton=useRef<HTMLButtonElement>(null);
- const showFlip=v.phase==='INITIAL_PEEK'&&!v.initialPeek&&!me.peeked;
- const canFlip=showFlip&&!blocked&&settled&&!traveling.some(m=>m.kind==='deal'&&m.to.startsWith(me.id+':'));
- useLayoutEffect(()=>{
-  const flip=progressButton.current;
-  if(canFlip&&flip&&flip.getBoundingClientRect().bottom>innerHeight)flip.scrollIntoView({block:'nearest',inline:'nearest',behavior:'instant'});
- },[canFlip,size.width,size.height]);
- const hideOpeningCards=useEffectEvent(()=>{
-  const flip=v.initialPeek;
-  if(!flip)return false;
-  if(!blocked&&now<flip.hideAt)send({type:'hideInitial'});
+ const opening=v.phase==='INITIAL_PEEK';
+ const viewed=me.initialViewed??[];
+ const canPeek=opening&&!me.peeked&&!blocked&&settled&&!traveling.some(m=>m.kind==='deal'&&m.to.startsWith(me.id+':'));
+ const openingShortcut=useEffectEvent(()=>{
+  if(!opening)return false;
+  if(canPeek)send({type:'flipInitial'});
   return true;
  });
  useEffect(()=>{
@@ -103,7 +99,7 @@ export function GameTable({v,now,connected,taken,pending,loaded,error,clearError
    const modal=document.querySelector('dialog[open]');
    const step=progressButton.current;
    if(modal&&(!step||!modal.contains(step)))return;
-   if(!modal&&hideOpeningCards()){e.preventDefault();return;}
+   if(!modal&&openingShortcut()){e.preventDefault();return;}
    const button=step??callButton.current;
    if(!button||(!step&&button.disabled&&e.target instanceof Element&&e.target.closest('button:not(.card):not(.archduke-button)')))return;
    e.preventDefault();
@@ -118,7 +114,7 @@ export function GameTable({v,now,connected,taken,pending,loaded,error,clearError
  },[]);
  // Bind a press to what the player saw. A release after a board update must
  // never reinterpret a replacement, Peek, or dismissal as a new match.
- const cardMode=held?`replace:${v.held!.id}`:ownEffect?(effect.viewUntil?`dismiss:${effect.id}`:
+ const cardMode=opening?'opening':held?`replace:${v.held!.id}`:ownEffect?(effect.viewUntil?`dismiss:${effect.id}`:
   effect.kind===1?'match':`effect:${effect.id}`):'match';
  const press=useRef<{mode:string;window:string;target:MatchTarget;enabled:boolean}>(undefined);
  function match(t:MatchTarget,window:string){
@@ -139,7 +135,10 @@ export function GameTable({v,now,connected,taken,pending,loaded,error,clearError
  }
  function cardClick(t:Target){
   if(blocked||results||lobby)return;
-  if(v.phase==='INITIAL_PEEK')return;
+  if(opening){
+   if(canPeek&&t.player===v.you)send({type:'peekInitial',target:t});
+   return;
+  }
   if(held){send({type:'resolveDraw',turn:v.turn,target:t});return;}
   if(ownEffect){
    if(effect.viewUntil){if(liftedPeek){peekOverlay.current?.close();return;}send({type:'done',effect:effect.id});return;}
@@ -153,7 +152,11 @@ export function GameTable({v,now,connected,taken,pending,loaded,error,clearError
   if(unavailable||results||lobby||!slot.occupied)return false;
   if(cardMode==='match'&&p.id===v.you)return liveMatch;
   if(pending)return false;
-  if(v.phase==='INITIAL_PEEK')return false;
+  if(opening){
+   if(!canPeek||p.id!==v.you)return false;
+   if(!viewed.includes(slot.index))return viewed.length<2;
+   return !!v.openingFlips?.some(flip=>flip.slot===slot.index&&now<flip.hideAt);
+  }
   if(held)return p.id===v.you&&settled;
   if(ownEffect){if(effect.viewUntil)return effect.target?.player===p.id&&effect.target.slot===slot.index&&effect.target.rev===slot.rev;if(p.id===v.you)return [11,12].includes(effect.kind)?settled:v.open;if(effect.kind===1)return false;return settled&&p.id!==v.caller;}
   return p.id===v.you&&liveMatch;
@@ -189,10 +192,11 @@ export function GameTable({v,now,connected,taken,pending,loaded,error,clearError
    {lobby?<div className="waiting-hand"><div className="card-grid">{[0,1,2,3].map(i=><div key={i} className="card waiting-slot" style={{'--slot-x':`${Math.floor(i/2)*(card+gap)}px`,'--slot-y':`${i%2*(card*1.4+gap)}px`} as CSSProperties}/>)}</div>{own&&!me.ready&&<button ref={progressButton} aria-keyshortcuts="Space" className="ready-button primary ready-control" disabled={!loaded||blocked} onClick={()=>send({type:'ready',ready:true})}>Ready</button>}</div>:<div className="hand"><div className="card-grid">{p.slots.map(slot=>{
     const isSelected=selected.some(t=>t.player===p.id&&t.slot===slot.index&&t.rev===slot.rev);const target=effect?.target?.player===p.id&&effect.target.slot===slot.index;const reveal=invalidFace(invalidEvents,slot.cardId,visualNow);
     const displayValue=slot.value??(reveal?.player===p.id&&reveal.attempted.slot===slot.index&&reveal.attempted.rev===slot.rev?reveal.attempted.value:undefined);
+    const openingFlip=own?v.openingFlips?.find(flip=>flip.slot===slot.index):undefined;
     const commandTarget={player:p.id,slot:slot.index,rev:slot.rev,cardId:slot.cardId};
     const capture=()=>{press.current={mode:cardMode,window:v.window,target:commandTarget,enabled:allowed(p,slot)};};
-    return <button key={slot.index} className={`card ${slot.occupied?'':'hole'} ${isSelected?'selected':''} ${target?'peek-target':''} ${displayValue!==undefined?'revealed':''}`} style={{'--slot-x':`${slot.column*rowStep(card,gap,geometry.width,p.slots,slot.row)}px`,'--slot-y':`${slot.row*(card*1.4+gap)}px`,'--layer':slot.column+1} as CSSProperties} data-endpoint={`${p.id}:${slot.index}`} data-card-id={slot.cardId} data-flight={inFlight(`${p.id}:${slot.index}`,slot.cardId)} data-slot={slot.index} data-row={slot.row} data-column={slot.column} disabled={!allowed(p,slot)} onPointerDown={capture} onPointerCancel={()=>{press.current=undefined;}} onKeyDown={e=>{if(e.key==='Enter')capture();}} onClick={()=>releaseCard(commandTarget)} aria-label={`${p.name} slot ${slot.index+1}${displayValue!==undefined?`, card ${displayValue}`:slot.occupied?', face down':', empty'}`} aria-pressed={isSelected}>{slot.occupied&&(own&&v.initialPeek&&[1,3].includes(slot.index)?<InitialFace value={displayValue} timing={v.initialPeek} now={v.paused?.since??now} paused={!!v.paused}/>:<CardFace key={slot.cardId??slot.rev} value={liftedPeek?.cardId===slot.cardId&&liftedPeek!==undefined?undefined:displayValue}/>)}</button>;
-   })}</div>{own&&showFlip&&<button ref={progressButton} aria-keyshortcuts="Space" className="ready-button primary ready-control" disabled={!canFlip} onClick={()=>send({type:'flipInitial'})}>Flip</button>}{!own&&pendingCard}</div>}
+    return <button key={slot.index} className={`card ${slot.occupied?'':'hole'} ${isSelected?'selected':''} ${target?'peek-target':''} ${displayValue!==undefined?'revealed':''}`} style={{'--slot-x':`${slot.column*rowStep(card,gap,geometry.width,p.slots,slot.row)}px`,'--slot-y':`${slot.row*(card*1.4+gap)}px`,'--layer':slot.column+1} as CSSProperties} data-endpoint={`${p.id}:${slot.index}`} data-card-id={slot.cardId} data-flight={inFlight(`${p.id}:${slot.index}`,slot.cardId)} data-slot={slot.index} data-row={slot.row} data-column={slot.column} disabled={!allowed(p,slot)} onPointerDown={capture} onPointerCancel={()=>{press.current=undefined;}} onKeyDown={e=>{if(e.key==='Enter')capture();}} onClick={()=>releaseCard(commandTarget)} aria-label={`${p.name} slot ${slot.index+1}${displayValue!==undefined?`, card ${displayValue}`:slot.occupied?', face down':', empty'}`} aria-pressed={opening?!!openingFlip&&visualNow<openingFlip.hideAt:isSelected}>{slot.occupied&&(openingFlip?<InitialFace value={displayValue} timing={openingFlip} now={visualNow} paused={!!v.paused||now<v.restartAt}/>:<CardFace key={slot.cardId??slot.rev} value={liftedPeek?.cardId===slot.cardId&&liftedPeek!==undefined?undefined:displayValue}/>)}</button>;
+   })}</div>{!own&&pendingCard}</div>}
    {giving&&<GiveTarget key={effect.id} name={p.name} onHover={active=>setGiveHover(active?p.id:undefined)} onSelect={()=>send({type:'effect',effect:effect.id,recipient:p.id})}/>}
 
    {own&&<div className="own-pending-zone">{pendingCard}</div>}

@@ -113,7 +113,9 @@ function App(){
   }catch(e){leaving.current=false;actionLock.current=false;setPending(n=>Math.max(0,n-1));setError((e as Error).message);}
  }
  function send(action:Action){
-  const exclusive=action.type!=='match'&&action.type!=='discardLanded';
+  // Opening clicks are ordered by the room. A second choice or quick flip-back
+  // can arrive before the first acknowledgement.
+  const exclusive=!['match','discardLanded','peekInitial','flipInitial'].includes(action.type);
   if(exclusive&&actionLock.current)return;
   const s=socket.current,state=v;
   if(!connected||!s?.connected||!state||taken)return;

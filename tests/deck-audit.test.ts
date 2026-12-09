@@ -46,7 +46,7 @@ describe('finite canonical deck and unbiased server shuffle',()=>{
   expect(ids(f.s.players.flatMap(p=>p.slots.map(slot=>slot.card!)))).toEqual(Array.from({length:count*4},(_,i)=>103-i));expect(ids(f.s.deck)).toEqual(Array.from({length:104-count*4},(_,i)=>i));f.conserve();
   // A same-value bottom pair is legal: no anti-clumping or re-roll.
   expect(f.s.players[0].slots[1].card!.value).toBe(13);expect(f.s.players[0].slots[3].card!.value).toBe(13);
-  f.at(f.s.visualUntil);for(const p of f.s.players)f.send(p.id,{type:'flipInitial'});expect(project(f.s,f.d,'p1').players[0].slots.every(s=>s.value===undefined)).toBe(true);f.at(f.s.players[0].initialFlip!.finishAt);expect(f.s.deck).toHaveLength(103-count*4);f.conserve();
+  f.at(f.s.visualUntil);for(const p of f.s.players)f.send(p.id,{type:'flipInitial'});expect(project(f.s,f.d,'p1').players[0].slots.every(s=>s.value===undefined)).toBe(true);f.at(f.s.players[0].openingFlips![0].finishAt);expect(f.s.deck).toHaveLength(103-count*4);f.conserve();
   const actor=f.s.next,top=f.s.deck.at(-1)!;f.send(actor,{type:'draw',source:'draw',window:f.s.window,turn:f.s.turn});expect(f.s.held!.card).toBe(top);expect(f.s.deck).not.toContain(top);f.conserve();
   f.at(f.s.visualUntil);f.send(actor,{type:'resolveDraw',turn:f.s.turn});expect(f.s.discard.at(-1)).toBe(top);f.conserve();
  });
@@ -60,7 +60,7 @@ describe('finite canonical deck and unbiased server shuffle',()=>{
   for(const previous of [1,2,3]){const f=fixture(3);f.s.round=previous;f.s.history=Array.from({length:previous},()=>[0,2,1].map((i,j)=>({player:`p${i}`,sum:i,count:4,lowest:0,place:j+1,tie:''})));const bounds:number[]=[];f.d.randomInt=n=>{bounds.push(n);return n-1;};startRound(f.s,f.d);expect(f.s.next).toBe('p1');expect(bounds).toHaveLength(103);f.conserve();}
  });
  it('reshuffles only buried instances through the same injected algorithm, retaining top/hand/held identities',()=>{
-  const f=fixture();startRound(f.s,f.d);f.at(f.s.visualUntil);for(const p of f.s.players)f.send(p.id,{type:'flipInitial'});f.at(f.s.players[0].initialFlip!.finishAt);const s=f.s;
+  const f=fixture();startRound(f.s,f.d);f.at(f.s.visualUntil);for(const p of f.s.players)f.send(p.id,{type:'flipInitial'});f.at(f.s.players[0].openingFlips![0].finishAt);const s=f.s;
   const buried=s.deck.splice(0,s.deck.length-1);s.discard.unshift(...buried);const originalHands=s.players.flatMap(p=>p.slots.map(slot=>slot.card!)),last=s.deck[0],actor=s.next;
   f.send(actor,{type:'draw',source:'draw',window:s.window,turn:s.turn});expect(s.reshuffling).toBeUndefined();expect(s.held?.card).toBe(last);f.conserve();
   f.at(s.visualUntil);const owner=s.players.find(p=>p.id===actor)!,outgoing=owner.slots[0].card!,pool=[...s.discard];f.send(actor,{type:'resolveDraw',turn:s.turn,target:{player:actor,slot:0,rev:owner.slots[0].rev}});

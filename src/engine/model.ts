@@ -1,9 +1,10 @@
+import type { FlipTiming, OpeningFlip } from '../shared/opening-peek.js';
 import type { Phase, Movement, Result, Reply, Target, Reshuffle, InvalidMatch, PeekPresentation, View } from '../shared/protocol.js';
 export type Card = {id:number;value:number};
 export type Slot = {rev:number;card?:Card;row?:number;column?:number};
 export type FinishedTable = Pick<View,'game'|'players'|'history'|'winners'|'caller'|'drawCount'|'discardCount'|'discard'>;
 export type SeatClient = {mobileDevice:boolean;reportsDiscardLanding:boolean};
-export type Player = {id:string;client?:SeatClient;name:string;connected:boolean;ready:boolean;rejoinUntil?:number;reviewingResults?:boolean;viewingLeaderboard?:boolean;viewingFinalScores?:boolean;finishedTable?:FinishedTable;slots:Slot[];columns?:number;initialFlip?:{revealAt:number;hideAt:number;finishAt:number};initial?:number[];initialOpen?:number[];seen?:number[];hidden:boolean};
+export type Player = {id:string;client?:SeatClient;name:string;connected:boolean;ready:boolean;rejoinUntil?:number;reviewingResults?:boolean;viewingLeaderboard?:boolean;viewingFinalScores?:boolean;finishedTable?:FinishedTable;slots:Slot[];columns?:number;openingFlips?:OpeningFlip[];initialFlip?:FlipTiming;initial?:number[];initialOpen?:number[];seen?:number[];hidden:boolean};
 export type Effect = {id:string;actor:string;kind:1|11|12;target?:Target;targets?:Target[];viewUntil?:number;peek?:PeekPresentation;value?:number};
 export type MatchBatch={window?:string;turn?:number;attempts?:{target:Target;card:Card;cardId?:string}[];actor:string;id:string;slots:Target[];late:boolean;results:string[]};
 export type State = {

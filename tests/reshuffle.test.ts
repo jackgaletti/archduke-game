@@ -130,7 +130,7 @@ describe('authoritative supply barrier',()=>{
   const f=fixture([[12],[4,5]],8,12);f.send({type:'match',window:f.s.window,slots:[f.ref()]});expect(f.s.phase).toBe('ROUND_RESULTS');expect(f.s.effects).toEqual([]);expect(f.s.reshuffling).toBeUndefined();
  });
  it('setup always deals from a fresh full deck within the six-player limit',()=>{
-  const f=fixture(Array.from({length:6},()=>[2]));startRound(f.s,f.d,true);expect(f.s.deck).toHaveLength(80);expect(f.s.reshuffling).toBeUndefined();f.at(f.s.visualUntil);for(const p of f.s.players)f.send({type:'flipInitial'},p.id);f.at(f.s.players[0].initialFlip!.finishAt);expect(f.s.deck).toHaveLength(79);
+  const f=fixture(Array.from({length:6},()=>[2]));startRound(f.s,f.d,true);expect(f.s.deck).toHaveLength(80);expect(f.s.reshuffling).toBeUndefined();f.at(f.s.visualUntil);for(const p of f.s.players)f.send({type:'flipInitial'},p.id);f.at(f.s.players[0].openingFlips![0].finishAt);expect(f.s.deck).toHaveLength(79);
  });
  it.each([50,11,10,9,2,1,0])('renders min(count,10) layers for %i cards',count=>expect(deckLayers(count)).toBe(Math.min(count,10)));
 });

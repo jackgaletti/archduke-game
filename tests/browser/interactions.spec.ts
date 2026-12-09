@@ -1,7 +1,7 @@
 import { roundServer } from './server-clock';
 import { test,expect } from '@playwright/test';
 import { writeFileSync } from 'node:fs';
-import { create,join,start,peek,turn,nextActor,state,clean } from './helpers';
+import { create,join,start,peek,turn,nextActor,state,clean, spacePeek } from './helpers';
 
 test('Invite gives honest clipboard feedback and a selectable fallback',async({page})=>{
  const link=await create(page);await expect(page.getByRole('button',{name:'Invite',exact:true})).toBeVisible({timeout:4000});await expect(page.getByRole('button',{name:'Invite',exact:true}).locator('svg,img')).toHaveCount(0);
@@ -11,34 +11,27 @@ test('Invite gives honest clipboard feedback and a selectable fallback',async({p
 });
 
 test('player-triggered initial peek is private, timed, and resumes without restarting after refresh',async({browser,page})=>{
- const link=await create(page);const guest=await join(browser,link,'Bea');await start([page,guest]);await page.getByRole('button',{name:'Flip',exact:true}).click();await guest.getByRole('button',{name:'Flip',exact:true}).click();await expect(page.locator('.own .card-front img')).toHaveCount(2);const timing=state(page).initialPeek!;expect(timing.hideAt-timing.revealAt).toBe(2360);await expect(guest.locator('.opponent .card-front img')).toHaveCount(0);await expect(page.locator('.own [data-slot]:enabled')).toHaveCount(0);await expect(page.locator('[role=timer]')).toHaveCount(0);await page.waitForFunction(()=>{const a=document.querySelector('.own [data-slot="1"] .card-face')?.getAnimations()[0];return Number(a?.currentTime)>500;});const frames=await page.locator('.own [data-slot="1"] .card-face').evaluate(el=>(el.getAnimations()[0].effect as KeyframeEffect).getKeyframes());expect((frames[2].offset!-frames[1].offset!)*2720).toBeCloseTo(2000,0);await page.screenshot({path:'artifacts/automatic-peek.png'});
+ const link=await create(page);const guest=await join(browser,link,'Bea');await start([page,guest]);await spacePeek(page);await spacePeek(guest);await expect(page.locator('.own .card-front img')).toHaveCount(2);const timing=state(page).initialPeek!;expect(timing.hideAt-timing.revealAt).toBe(2360);await expect(guest.locator('.opponent .card-front img')).toHaveCount(0);await expect(page.locator('.own [data-slot]:enabled')).toHaveCount(2);await expect(page.locator('[role=timer]')).toHaveCount(0);await page.waitForFunction(()=>{const a=document.querySelector('.own [data-slot="1"] .card-face')?.getAnimations()[0];return Number(a?.currentTime)>500;});const frames=await page.locator('.own [data-slot="1"] .card-face').evaluate(el=>(el.getAnimations()[0].effect as KeyframeEffect).getKeyframes());expect((frames[2].offset!-frames[1].offset!)*2720).toBeCloseTo(2000,0);await page.screenshot({path:'artifacts/automatic-peek.png'});
  await page.reload();await expect.poll(()=>state(guest).players.every(p=>p.connected)).toBe(true);await expect.poll(()=>state(page).paused).toBeUndefined();const resumed=state(page).initialPeek;if(resumed){expect(resumed.hideAt-resumed.revealAt).toBe(2360);const remaining=resumed.finishAt-state(page).restartAt;expect(remaining).toBeGreaterThan(0);expect(remaining).toBeLessThan(2360);}await expect(page.locator('.game')).toHaveAttribute('data-phase','INTER_TURN');await expect(page.locator('.own .card-front img')).toHaveCount(0);await page.reload();await expect(page.locator('.game')).toHaveAttribute('data-phase','INTER_TURN');await expect(page.locator('.own .card-front img')).toHaveCount(0);await guest.context().close();
 });
 
-test('phone players can tap Flip beneath the hand and wait for a later player',async({browser,page})=>{
+test('phone players can choose individual cards, hide one early, and wait for another player',async({browser,page})=>{
  await page.setViewportSize({width:390,height:844});
  const guest=await join(browser,await create(page),'Bea');
  try{
   await guest.setViewportSize({width:844,height:390});
   await start([page,guest]);
-  const flip=page.getByRole('button',{name:'Flip',exact:true});
-  for(const seat of [page,guest]){
-   const control=seat.getByRole('button',{name:'Flip',exact:true});
-   await expect(control).toBeEnabled();await expect(control).toBeInViewport({ratio:.98});
-   const box=(await control.boundingBox())!,hand=(await seat.locator('.own .card-grid').boundingBox())!;
-   expect(box.y).toBeGreaterThan(hand.y+hand.height);
-   expect(await control.evaluate(el=>{
-    const r=el.getBoundingClientRect();
-    return [.1,.5,.9].every(x=>el.contains(document.elementFromPoint(r.left+x*r.width,r.top+r.height/2)));
-   })).toBe(true);
-  }
-  await flip.click();await expect(page.locator('.own .card-front img')).toHaveCount(2);
+  for(const seat of [page,guest])await expect(seat.getByRole('button',{name:'Flip',exact:true})).toHaveCount(0);
+  const card=(index:number)=>page.locator(`.own [data-slot="${index}"]`);
+  await card(2).click();await expect(card(2).locator('.card-front img')).toHaveCount(1);
+  await card(2).click();await expect(card(2).locator('.card-front img')).toHaveCount(0);
+  await expect(card(2)).toBeDisabled();await expect(card(0)).toBeEnabled();
+  await card(0).click();await expect(card(0).locator('.card-front img')).toHaveCount(1);
+  await expect(card(1)).toBeDisabled();await expect(card(3)).toBeDisabled();
   await expect(guest.locator('.card-grid .card-front img')).toHaveCount(0);
-  await expect(page.locator('.own .card-front img')).toHaveCount(0);
-  await expect(page.locator('.game')).toHaveAttribute('data-phase','INITIAL_PEEK');
+  await expect(card(0).locator('.card-front img')).toHaveCount(0);
   await expect(page.locator('[data-endpoint=draw]')).toBeDisabled();
-  await guest.getByRole('button',{name:'Flip',exact:true}).click();
-  await expect(guest.locator('.own .card-front img')).toHaveCount(2);
+  await spacePeek(guest);
   for(const p of [page,guest])await expect(p.locator('.game')).toHaveAttribute('data-phase','INTER_TURN');
   clean([page,guest]);
  }finally{await guest.context().close();}

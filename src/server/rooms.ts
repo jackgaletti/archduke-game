@@ -26,17 +26,22 @@ export class Rooms {
     data.state.code=unusedRoomCode(codes);
     codes.add(data.state.code);
    }else data.state.code=data.state.code.toUpperCase();
-   const s=data.state;if(s.phase==='LOBBY'&&s.betweenRounds&&s.roundStartsAt!==undefined)s.phase='NEXT_ROUND_COUNTDOWN';s.waiting??=[];for(const p of s.players){if(p.slots.some(slot=>slot.row===undefined||slot.column===undefined)){const columns=[0,0];p.columns=Math.max(2,Math.ceil(p.slots.length/2));p.slots.forEach((slot,i)=>{slot.row=i%2;slot.column=slot.card?columns[slot.row]++:Math.floor(i/2);});}}for(const p of s.players){p.initialOpen??=p.hidden?[]:[...(p.initial??[])];p.viewingLeaderboard??=false;p.seen??=[];}if(s.held){s.held.id??=token();if(!s.deck.length&&!s.reshuffling)s.reshufflePending=true;}for(const m of s.movements)m.id??=token();const restoredReason=s.paused?.reason==='No cards available'?'No cards available':'Server restarted. Rejoin and resume.';const oldNow=s.paused?.since??data.lastActive;
+   const s=data.state;if(s.phase==='LOBBY'&&s.betweenRounds&&s.roundStartsAt!==undefined)s.phase='NEXT_ROUND_COUNTDOWN';s.waiting??=[];for(const p of s.players){if(p.slots.some(slot=>slot.row===undefined||slot.column===undefined)){const columns=[0,0];p.columns=Math.max(2,Math.ceil(p.slots.length/2));p.slots.forEach((slot,i)=>{slot.row=i%2;slot.column=slot.card?columns[slot.row]++:Math.floor(i/2);});}}for(const p of s.players){p.viewingLeaderboard??=false;p.seen??=[];}if(s.held){s.held.id??=token();if(!s.deck.length&&!s.reshuffling)s.reshufflePending=true;}for(const m of s.movements)m.id??=token();const restoredReason=s.paused?.reason==='No cards available'?'No cards available':'Server restarted. Rejoin and resume.';const oldNow=s.paused?.since??data.lastActive;
    // Rebase saved remaining durations. Downtime never consumes a competitive window.
    const delta=this.deps.now()-oldNow;
    if(s.reshuffling){s.reshuffling.start+=delta;s.reshuffling.moveAt+=delta;s.reshuffling.end+=delta;}
    s.visualUntil+=delta;s.unlockAt+=delta;if(s.roundStartsAt!==undefined)s.roundStartsAt+=delta;
    // A previous version kept the countdown until the automatic reveal began.
    if(s.phase==='INITIAL_PEEK')s.roundStartsAt=undefined;
-   // Older saves could contain an automatic reveal already in progress.
-   if(s.initialPeek&&s.phase==='INITIAL_PEEK'&&s.initialPeek.stage>0){
-    const {revealAt,hideAt,finishAt}=s.initialPeek;
-    for(const p of s.players)if(!p.hidden)p.initialFlip??={revealAt,hideAt,finishAt};
+   // Convert a saved paired flip without spending another reveal or restarting its clock.
+   if(s.phase==='INITIAL_PEEK')for(const p of s.players){
+    const timing=p.initialFlip??(s.initialPeek&&s.initialPeek.stage>0?s.initialPeek:undefined);
+    if(!p.hidden&&timing&&!p.openingFlips){
+     const {revealAt,hideAt,finishAt}=timing;
+     p.initial=[1,3];
+     p.openingFlips=p.initial.map(slot=>({slot,revealAt,hideAt,finishAt}));
+    }
+    delete p.initialFlip;delete p.initialOpen;
    }
    s.initialPeek=undefined;shiftInitialFlips(s,delta);
    if(s.finalEndsAt!==undefined)s.finalEndsAt+=delta;
@@ -135,6 +140,6 @@ export class Rooms {
   if(roomLobby(s)&&s.players.some(p=>!p.connected&&p.rejoinUntil!==undefined&&p.rejoinUntil<=now))await this.transaction(room,d=>{for(const p of d.state.players)if(!p.connected&&p.rejoinUntil!==undefined&&p.rejoinUntil<=now)p.rejoinUntil=undefined;d.state.seq++;});
   if(!s.paused&&s.lastTurn&&s.restartAt>0&&now>=s.restartAt&&room.callDeadline!==s.restartAt){await this.transaction(room,d=>{d.state.seq++;});room.callDeadline=s.restartAt;}
   const finalDue=s.phase==='FINAL_MATCH_WINDOW'&&!s.effects.length&&!s.reshuffling&&!s.pendingMatch&&!s.ending&&now>=s.restartAt&&(s.finalEndsAt===undefined||now>=s.finalEndsAt);
-  if(!s.paused&&(s.phase==='NEXT_ROUND_COUNTDOWN'&&now>=s.restartAt||(s.reshuffling?now>=(s.reshuffling.collected?s.reshuffling.end:s.reshuffling.moveAt):(!['LOBBY','NEXT_ROUND_COUNTDOWN','INITIAL_PEEK','ROUND_RESULTS','GAME_RESULTS'].includes(s.phase)&&!s.reshufflePending&&s.deck.length===0&&s.discard.length>1))||s.phase==='INITIAL_PEEK'&&s.players.some(p=>p.initialFlip&&now>=p.initialFlip.finishAt)||s.effects[0]?.viewUntil!==undefined&&s.effects[0].viewUntil<=now||s.reveals.some(r=>r.until<=now)||finalDue))await this.transaction(room,d=>tick(d.state,this.deps));
+  if(!s.paused&&(s.phase==='NEXT_ROUND_COUNTDOWN'&&now>=s.restartAt||(s.reshuffling?now>=(s.reshuffling.collected?s.reshuffling.end:s.reshuffling.moveAt):(!['LOBBY','NEXT_ROUND_COUNTDOWN','INITIAL_PEEK','ROUND_RESULTS','GAME_RESULTS'].includes(s.phase)&&!s.reshufflePending&&s.deck.length===0&&s.discard.length>1))||s.phase==='INITIAL_PEEK'&&s.players.some(p=>p.openingFlips?.some(f=>now>=f.finishAt))||s.effects[0]?.viewUntil!==undefined&&s.effects[0].viewUntil<=now||s.reveals.some(r=>r.until<=now)||finalDue))await this.transaction(room,d=>tick(d.state,this.deps));
  }));}
 }

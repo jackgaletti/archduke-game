@@ -4,7 +4,7 @@ import { createApp } from '../../src/server/app';
 import { config } from '../../src/server/config';
 import { project } from '../../src/engine/engine';
 import type { View } from '../../src/shared/protocol';
-import { clean, create, join, start, state } from './helpers';
+import { clean, create, join, start, state, spacePeek } from './helpers';
 
 function withoutTravelIds(view: View) {
  // This is the projection used by rooms opened before movement IDs referenced cards.
@@ -99,7 +99,7 @@ for (const legacy of [false, true]) test(`deal and flip wait for local landing o
    expect(await paintsCard(p,landed,landed+' > .card-face')).toBe(true);
   }
   await frame('deal','land');
-  for(const p of pages)await p.getByRole('button',{name:'Flip',exact:true}).click();
+  for(const p of pages)await spacePeek(p);
   await advance(state(page).initialPeek!.finishAt-now);
   for (const p of pages) await expect(p.locator('[data-motion=initial-discard]')).toHaveCount(1);
   await frame('initial-discard',180);

@@ -52,6 +52,28 @@ describe('dealing from readiness',()=>{
   const view=project(room.data.state,f.d,f.ids[0]);expect(view.phase).toBe('INITIAL_PEEK');
   expect(view.manualInitialFlip).toBe(true);expect(view.roundStartsAt).toBeUndefined();expect(view.initialPeek).toBeUndefined();
  });
+ it('restores an older bottom pair and a partially used hand with their remaining time',async()=>{
+  const f=await fixture();for(const i of [0,1])await f.send(i,{type:'ready',ready:true});
+  await f.send(0,{type:'start'});await f.advance(700);
+  await f.send(0,{type:'flipInitial'});
+  await f.advance(900);
+  await f.send(1,{type:'peekInitial',target:f.target(1,2)});
+  await f.rooms.transaction(f.room,({state:s})=>{
+   const host=s.players[0],{revealAt,hideAt,finishAt}=host.openingFlips![0];
+   host.initialFlip={revealAt,hideAt,finishAt};delete host.openingFlips;
+  });
+  const restored=new Rooms(f.store,config({}),f.d),room=restored.rooms.get(f.s().room)!;
+  for(const id of f.ids)await restored.connect(room,id,id);
+  const view=(i:number)=>project(room.data.state,f.d,f.ids[i]);
+  expect(view(0).openingFlips?.map(flip=>flip.slot)).toEqual([1,3]);
+  expect(view(1).openingFlips?.map(flip=>flip.slot)).toEqual([2]);
+  expect(view(0).openingFlips![0].finishAt-view(0).restartAt).toBe(1820);
+  expect(view(1).openingFlips![0].finishAt-view(1).restartAt).toBe(2720);
+  await f.advance(f.d.restart+2720);await restored.timers();
+  expect(view(1).players[1].initialViewed).toEqual([2]);
+  expect(view(1).players[1].peeked).toBe(false);
+  expect(view(0).players[0].peeked).toBe(true);
+ });
  it('deals an older saved countdown once everyone reconnects, without its former wait',async()=>{
   const f=await fixture();await f.waiting(2);
   await f.rooms.transaction(f.room,({state:s})=>{s.roundStartsAt=f.d.now()+3000;s.players.forEach(p=>p.ready=true);});

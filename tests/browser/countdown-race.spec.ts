@@ -45,11 +45,10 @@ test('Space advances Next, scoreboard, Ready and Flip for the next deal',async({
     expect(state(p).roundStartsAt).toBeUndefined();expect(state(p).round).toBe(previous+1);
     expect(state(p).movements.filter(m=>m.kind==='deal')).toHaveLength(8);
     expect(state(p).movements[0].start).toBe(now);
-    await expect(p.getByRole('button',{name:'Flip',exact:true})).toBeVisible();
    }
    await expect(header).toHaveText('ARCHDUKE!');
    await page.keyboard.press('Space');expect(state(page).initialPeek).toBeUndefined();
-   await advance(620);await expect(page.getByRole('button',{name:'Flip',exact:true})).toBeEnabled();
+   await advance(620);await expect(page.locator('.own [data-slot="1"]')).toBeEnabled();
    await page.keyboard.press('Space');await expect(page.locator('.own .card-front img')).toHaveCount(2);
    await expect(guest.locator('.opponent .card-front img')).toHaveCount(0);
    const original=state(page).initialPeek!;

@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test';
 import { createApp } from '../../src/server/app';
 import { config } from '../../src/server/config';
-import { create, join, start, state, clean, invite } from './helpers';
+import { create, join, start, state, clean, invite, spacePeek } from './helpers';
 
 test('room lobby, unchanged initial deal, late waiting entry and host Exit',async({browser,page})=>{
  let now=Date.now();const app=createApp(config({PUBLIC_ORIGIN:'http://localhost:3102',PORT:'3102',NODE_ENV:'test'}),undefined,{now:()=>now,randomInt:n=>n-1,motion:500,delay:1000,peek:3000,grace:60000,restart:1000});
@@ -31,7 +31,7 @@ test('room lobby, unchanged initial deal, late waiting entry and host Exit',asyn
   await page.getByRole('button',{name:'Start Game',exact:true}).click();await expect(page.locator('.game')).toHaveAttribute('data-phase','INITIAL_PEEK');await expect(page.locator('.room-lobby')).toHaveCount(0);
   await expect(page.locator('.flying-card[data-motion=deal]')).toHaveCount(8);await expect(page.locator('.archduke-button')).toHaveText('ARCHDUKE!');await expect(page.locator('.archduke-button')).toHaveCSS('border-width','1px');
   const moves=state(page).movements;expect(moves.filter(m=>m.kind==='deal').map(m=>m.end-m.start)).toEqual(Array(8).fill(500));await advance(200);const targets=await page.locator('.flying-card[data-motion=deal]').evaluateAll(nodes=>nodes.map(node=>{const el=node as HTMLElement,dest=document.querySelector(`[data-endpoint="${el.dataset.to}"]`)!.getBoundingClientRect();const frames=(el.getAnimations()[0].effect as KeyframeEffect).getKeyframes();const transform=new DOMMatrix(String(frames.at(-1)!.transform));return {x:parseFloat(el.style.left)+transform.m41,y:parseFloat(el.style.top)+transform.m42,dx:dest.x,dy:dest.y};}));for(const target of targets){expect(target.x).toBeCloseTo(target.dx,1);expect(target.y).toBeCloseTo(target.dy,1);}await page.screenshot({path:'artifacts/lobby-deal-midflight.png'});await expect(page.locator('.own [data-flight=true]')).toHaveCount(4);
-  await advance(420);for(const p of pages)await p.getByRole('button',{name:'Flip',exact:true}).click();await expect(page.locator('.own .card-front img')).toHaveCount(2);await expect(guest.locator('.opponent .card-front img')).toHaveCount(0);await advance(2720);await advance(1600);
+  await advance(420);for(const p of pages)await spacePeek(p);await expect(page.locator('.own .card-front img')).toHaveCount(2);await expect(guest.locator('.opponent .card-front img')).toHaveCount(0);await advance(2720);await advance(1600);
   const late=await join(browser,link,'Late guest');pages.push(late);await late.clock.install({time:now-1000});await late.clock.pauseAt(now);await expect(late.locator('.lobby-progress')).toHaveText('Game in progress');await expect(late.locator('.game')).toHaveCount(0);await expect(late.locator('img')).toHaveCount(0);await expect(late.getByRole('button',{name:'Ready',exact:true})).toHaveCount(0);
   const lateId=state(late).you;await late.reload();await expect(late.locator('.room-lobby')).toBeVisible();expect(state(late).you).toBe(lateId);expect(state(late).players.every(p=>!p.slots.length)).toBe(true);
   const activeId=state(guest).you;await guest.reload();await expect(guest.locator('.game')).toHaveAttribute('data-phase','INTER_TURN');expect(state(guest).you).toBe(activeId);await expect(guest.getByRole('button',{name:'Exit',exact:true})).toHaveCount(0);

@@ -4,7 +4,7 @@ The current implementation and the rules below include the approved changes to A
 
 ## The game
 
-2–6 players, stable clockwise seating, four rounds. Deal four hidden cards in a two-row grid. Host Start deals the first hands immediately. After each deal, each player presses **Flip** beneath their hand to reveal their own bottom two cards. The opening flip takes 360 ms, the cards stay face up for up to two seconds (press Space to close early), and the closing flip takes 360 ms. Other players receive no private faces. Refresh never restarts the sequence; room pauses freeze its remaining time. The initial discard opens play once every player’s closing flip has finished. First round starts randomly; later rounds start with the previous last-place player.
+2–6 players, stable clockwise seating, four rounds. Deal four hidden cards in a two-row grid. Host Start deals the first hands immediately. After each deal, each player privately reveals two distinct cards in their own hand. Click a card to reveal it once. Each flip takes 360 ms, holds the card face up for two seconds, then takes 360 ms to close. Click a revealed card again to close it early. Space chooses the bottom two together. If one card was already chosen, Space uses the remaining choice on the first unviewed bottom card from the left. Once both cards are chosen, Space closes any still showing. Closing a card leaves its choice spent. Other players receive no private faces. Refresh never restarts the sequence; room pauses freeze its remaining time. The initial discard opens play once every player’s closing flip has finished. First round starts randomly; later rounds start with the previous last-place player.
 
 The 104-card deck: −3 ×2, 0 ×4, each 1–10 ×8, 11 ×6, 12 ×8, 13 ×4. Physical cards are never duplicated. Each round shuffles the whole deck independently.
 
@@ -24,7 +24,7 @@ Only a card leaving a grid through replacement or successful matching triggers:
 - **11 Swap:** exchange occupied slots in two DIFFERENT eligible players' grids, without revelation. Actor may be one of them.
 - **12 Peek:** actor privately inspects one eligible slot for three seconds, with an immediate second click to close early.
 
-The server keeps per-player, per-round memory only for 11 and 12 cards that player has actually seen in their own hand: the opening Flip, a card picked up from either pile, a private Peek of an own card, or an invalid-match reveal. Cards are removed from that memory when they leave or are swapped out, and all memory clears between rounds.
+The server keeps per-player, per-round memory only for 11 and 12 cards that player has actually seen in their own hand: an opening reveal, a card picked up from either pile, a private Peek of an own card, or an invalid-match reveal. Cards are removed from that memory when they leave or are swapped out, and all memory clears between rounds.
 
 That memory disambiguates own-card clicks during Peek and Swap. Clicking a previously seen own card that matches the discard performs a match, keeps the current effect pending, and queues the newly matched effect. Clicking an unseen own card uses it as the Peek target or first Swap endpoint, even when its hidden value also matches. If a Swap starts with another player's card, the following own-card click completes the Swap regardless of memory. Opponent Peeks flip the selected card in place at its normal hand size.
 
@@ -46,7 +46,7 @@ Before placements, if the caller's sum exceeds anyone else's, add exactly one dr
 
 Rank by lower hand sum, then fewer cards, then lower single card, then lower temporary tie-break card. Repeat draws among still-tied players; tie-break cards return between passes and never change sums. Insufficient central supply uses a disclosed random ordering fallback. Placements are unique 1 through player count.
 
-Each browser independently reviews the revealed round hands, then clicks Next to see the podium. In rounds one through three, Next on the podium returns that player to the Ready table. The last Ready immediately deals the next round. Participants can press Space once for each of the two Next buttons, Ready and Flip. After four rounds, add each player's FOUR PLACEMENTS; lowest total wins, with shared victory for equal totals. Round four has the same round podium as earlier rounds. Next on that podium opens the final scoreboard, ordered by cumulative score with shared places for ties. New Game closes only that player’s results. Each participant can review at their own pace and reconnect to the same screen. All connected participants must ready, then the host explicitly starts a new four-round match. Room identity, invite and reconnect credentials persist. Host Exit abandons the match for everyone and performs the same lobby reset; old match commands cannot affect the next game. Late arrivals remain waiting until that reset and are never added to an ongoing match.
+Each browser independently reviews the revealed round hands, then clicks Next to see the podium. In rounds one through three, Next on the podium returns that player to the Ready table. The last Ready immediately deals the next round. Participants can press Space once for each of the two Next buttons, Ready and the opening reveal. After four rounds, add each player's FOUR PLACEMENTS; lowest total wins, with shared victory for equal totals. Round four has the same round podium as earlier rounds. Next on that podium opens the final scoreboard, ordered by cumulative score with shared places for ties. New Game closes only that player’s results. Each participant can review at their own pace and reconnect to the same screen. All connected participants must ready, then the host explicitly starts a new four-round match. Room identity, invite and reconnect credentials persist. Host Exit abandons the match for everyone and performs the same lobby reset; old match commands cannot affect the next game. Late arrivals remain waiting until that reset and are never added to an ongoing match.
 
 ## Supply and disconnect defaults
 
@@ -64,7 +64,7 @@ Up to six players; four rounds; zero cards ends only the current round; 0↔13 m
 | --- | --- |
 | LOBBY | Room lobby: own Ready, host Start with 2–6 eligible connected ready participants. Between rounds: active-roster ready table |
 | NEXT_ROUND_COUNTDOWN | Compatibility phase for a saved deal. Reconnecting seats resume directly into the deal. |
-| INITIAL_PEEK | Each player may Flip their bottom two cards once. Play opens after every private reveal closes. |
+| INITIAL_PEEK | Each player privately reveals any two of their four cards once. Play opens after everyone’s second reveal and all flips have closed. |
 | INTER_TURN | Matching and effects. The previous player may Call. An eligible player may Draw when the draw deadline passes. |
 | HOLDING_DRAWN_CARD | Owner resolves draw; just-closed-window late matches receive one penalty per distinct attempted card |
 | FINAL_MATCH_WINDOW | Allow three seconds for final matches after any required effects, then score automatically. |

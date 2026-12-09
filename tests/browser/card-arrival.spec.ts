@@ -142,8 +142,8 @@ for (const legacy of [false, true]) test(`deal and flip wait for local landing o
   const nextFlight=next.locator('[data-motion=discard]');
   await nextFlight.evaluate(el=>el.getAnimations({subtree:true}).forEach(a=>a.finish()));
   await expect.poll(()=>state(next).pendingDiscardLanding).toBeUndefined();
-  expect(state(next).unlockAt).toBe(now+1000);
-  await advance(999);await expect(nextPile).toBeDisabled();
+  expect(state(next).unlockAt).toBe(now+800);
+  await advance(799);await expect(nextPile).toBeDisabled();
   await advance(1);await nextPile.click();
   for(const p of pages)await expect.poll(()=>state(p).held?.owner).toBe(state(next).you);
   // The outgoing player's slower animation can finish independently.

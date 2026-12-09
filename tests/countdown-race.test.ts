@@ -99,7 +99,7 @@ describe('serialized draw-versus-match race',()=>{
   await f.rooms.connect(f.room,f.ids[1],f.ids[1],{mobileDevice:!mobile,reportsDiscardLanding:false});
   await f.send(1,f.draw());await f.advance(f.s().visualUntil-f.d.now());
   await f.send(1,{type:'resolveDraw',turn:f.s().turn});
-  const landedAt=f.d.now()+f.d.motion+120,wait=mobile?1500:1000;
+  const landedAt=f.d.now()+f.d.motion+120,wait=mobile?900:800;
   expect(f.v().unlockAt).toBe(landedAt+wait);
   expect((await f.send(1,{type:'call',window:f.s().window,turn:f.s().turn})).ok).toBe(true);
   expect((await f.send(0,{type:'match',window:f.s().window,slots:[f.target(0,2)]})).code).toBe('PENALTY');
@@ -118,7 +118,7 @@ describe('serialized draw-versus-match race',()=>{
   expect((await f.send(1,{type:'discardLanded',movement})).ok).toBe(false);
   expect((await f.send(0,{type:'discardLanded',movement:'old-flight'})).ok).toBe(false);
   expect((await f.send(0,{type:'discardLanded',movement})).ok).toBe(true);
-  const deadline=f.d.now()+(mobile?1500:1000);expect(f.v().unlockAt).toBe(deadline);
+  const deadline=f.d.now()+(mobile?900:800);expect(f.v().unlockAt).toBe(deadline);
   await f.advance(deadline-f.d.now()-1);
   expect((await f.send(0,{type:'discardLanded',movement})).ok).toBe(false);
   for(const source of ['draw','discard'])expect((await f.send(0,f.draw(source))).code).toBe('EARLY');
@@ -127,7 +127,7 @@ describe('serialized draw-versus-match race',()=>{
  it('keeps the scheduled minimum for an early landing confirmation',async()=>{
   const f=await fixture();await f.playing();await f.rooms.connect(f.room,f.ids[0],f.ids[0],{mobileDevice:true,reportsDiscardLanding:true});
   await f.send(1,f.draw());await f.advance(f.d.motion);await f.send(1,{type:'resolveDraw',turn:f.s().turn});
-  const earliest=f.d.now()+f.d.motion+120+1500;
+  const earliest=f.d.now()+f.d.motion+120+900;
   expect((await f.send(0,{type:'discardLanded',movement:f.v().pendingDiscardLanding})).ok).toBe(true);
   expect(f.v().unlockAt).toBe(earliest);
   await f.advance(earliest-f.d.now()-1);expect((await f.send(0,f.draw())).code).toBe('EARLY');
@@ -140,10 +140,10 @@ describe('serialized draw-versus-match race',()=>{
   const discard=f.s().movements.at(-1)!;
   expect(discard.travelAt).toBeGreaterThan(discard.start);
   const landedAt=discard.travelAt!+f.d.motion+120;
-  expect(f.v().unlockAt).toBe(landedAt+1000);
+  expect(f.v().unlockAt).toBe(landedAt+800);
   await f.rooms.disconnect(f.room,f.ids[0],f.ids[0]);await f.advance(3000);
   await f.rooms.connect(f.room,f.ids[0],f.ids[0],{mobileDevice:true,reportsDiscardLanding:false});
-  expect(f.v().unlockAt).toBe(landedAt+1500+3000+f.d.restart);
+  expect(f.v().unlockAt).toBe(landedAt+900+3000+f.d.restart);
  });
  it('restores the call during the remaining draw delay after a reconnect countdown',async()=>{
   const f=await fixture();await f.playing();

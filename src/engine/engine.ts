@@ -101,7 +101,7 @@ function autoSkip(s:State){
   if(possible)break;s.effects.shift();log(s,`${player(s,e.actor).name}'s effect skipped: no legal target or card supply.`);
  }
 }
-const drawWait=(p:Player)=>p.client?.mobileDevice?1500:1000;
+const drawWait=(p:Player)=>p.client?.mobileDevice?900:800;
 export function discardDrawDeadline(s:State,discard:Movement){return travelEnd(discard)+drawWait(player(s,s.next));}
 function windowOpen(s:State,d:Dependencies,discard?:Movement){
  s.window=ident(s);s.open=true;s.phase=s.caller&&!s.finalTurns.length?'FINAL_MATCH_WINDOW':'INTER_TURN';

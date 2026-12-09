@@ -81,7 +81,7 @@ for(const touchMac of [false,true])test(`both next-player piles wait for landing
   Object.defineProperty(navigator,'platform',{value:'MacIntel'});
   Object.defineProperty(navigator,'maxTouchPoints',{value:5});
  });
- const wait=touchMac?1500:1000;
+ const wait=touchMac?900:800;
  let now=Date.now();const app=createApp(config({PUBLIC_ORIGIN:'http://localhost:3102',PORT:'3102',NODE_ENV:'test'}),undefined,{now:()=>now,randomInt:n=>n-1,motion:500,delay:1000,peek:3000,grace:60000,restart:1000});
  await new Promise<void>(resolve=>app.http.listen(3102,resolve));const pages=[page];
  try{
